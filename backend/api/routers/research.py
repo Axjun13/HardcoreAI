@@ -96,15 +96,18 @@ class AdvanceRequest(BaseModel):
 
 def _research_board_context(project) -> str:
     """Describe the project-configured target without starting a second board flow."""
-    device = registry.get(project.board_id) or registry.default()
-    return f"{device.label} ({device.id})"
+    device = registry.get(project.board_id) if project.board_id else None
+    return f"{device.label} ({device.id})" if device else "No target board has been selected yet."
 
 
 def _load_state_with_project_board(project_id: str, project) -> dict[str, Any]:
     """Keep a project's configured board available to Research across reloads."""
     state = load_research_state(project_id)
-    if not state.get("target_board_id"):
-        state["target_board_id"] = project.board_id
+    # Do not auto-populate `target_board_id` here. Research suggestions must
+    # be advisory and only applied when the user explicitly accepts them.
+    # Preserve existing board_selection metadata for visibility but avoid
+    # forcing a suggested target onto the UI by default.
+    if not state.get("board_selection"):
         state["board_selection"] = {
             **(state.get("board_selection") or {}),
             "selected_board_id": project.board_id,
@@ -112,6 +115,26 @@ def _load_state_with_project_board(project_id: str, project) -> dict[str, Any]:
         }
         save_research_state(project_id, state)
     return state
+
+
+def _update_advisory_board_decision(state: dict[str, Any], project, plan: str) -> None:
+    """Refresh the visible recommendation without changing project files."""
+    from services.board_selection import select_board_for_plan
+
+    decision = select_board_for_plan(
+        plan=plan,
+        components=state.get("selected_components") or [],
+        current_board_id=project.board_id,
+    )
+    state["board_selection"] = decision
+    board_id = (
+        decision.get("selected_board_id")
+        if decision.get("source") in {"explicit", "requirements"}
+        else None
+    )
+    board = registry.get(board_id) if board_id else None
+    state["target_board_id"] = board.id if board else None
+    state["target_board_label"] = board.label if board else None
 
 
 def _upsert_markdown(session, project, path: str, content: str, language: str = "markdown") -> None:
@@ -132,7 +155,11 @@ def _apply_research_target_board(
     selected: list[dict[str, Any]],
     state: dict[str, Any],
 ):
-    """Select from the full registry and align the project/build target."""
+    """Apply an explicit controller choice, or retain an existing target.
+
+    Ranked recommendations remain advisory; this helper must never turn a
+    sensor/component selection into an implicit project-board change.
+    """
     from services.board_selection import select_board_for_plan
 
     decision = select_board_for_plan(
@@ -142,13 +169,17 @@ def _apply_research_target_board(
     )
     state["board_selection"] = decision
     board_id = (
+    selected_target_board_id(selected)
+    or (
         decision.get("selected_board_id")
-        or selected_target_board_id(selected)
-        or project.board_id
+        if decision.get("source") in {"explicit", "requirements"}
+        else None
     )
+    or project.board_id
+)
     device = registry.get(board_id)
     if not device:
-        return registry.get(project.board_id) or registry.default()
+        return None
 
     # Always reconcile the real root file, even when the selected board did
     # not change. This repairs projects created before platformio.ini became a
@@ -265,7 +296,24 @@ async def _discover_research_components(
 def get_research_state(project_id: str, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
     with db_session(user_id) as session:
         project = get_project_or_404(session, project_id, user_id)
-        return _load_state_with_project_board(project_id, project)
+        # Load the on-disk state but avoid returning a suggested `target_board_id`
+        # that merely reflects the project's configured board. Suggestions must
+        # be advisory and only surfaced when explicitly produced by a research
+        # run or when the user has accepted them.
+        state = load_research_state(project_id)
+        # Ensure callers can still see the project configuration metadata.
+        state.setdefault("board_selection", {})
+
+        if not state["board_selection"].get("selected_board_id"):
+            state["board_selection"] = {
+        **state["board_selection"],
+        "selected_board_id": project.board_id,
+        "source": "project_configuration",}
+        out = normalize_research_state(state)
+        # Hide advisory `target_board_id` when it's only the project default.
+        if out.get("board_selection", {}).get("source") == "project_configuration":
+            out["target_board_id"] = None
+        return out
 
 
 @router.post("/contexts")
@@ -358,6 +406,20 @@ async def ideate(project_id: str, payload: IdeateRequest, user_id: str = Depends
         goal=combined_goal,
         preferred_ids=preferred_ids,
     )
+    # Compute an advisory suggestion. Applying it is an explicit UI action.
+    try:
+        from services.board_selection import select_board_for_plan
+
+        decision = select_board_for_plan(plan=combined_goal, components=state.get("selected_components") or [], current_board_id=project.board_id)
+        state["board_selection"] = decision
+        state["target_board_id"] = (
+            decision.get("selected_board_id")
+            if decision.get("source") in {"explicit", "requirements"}
+            else None
+        )
+    except Exception:
+        # Non-fatal: research continues even if board suggestion fails.
+        pass
     summary = await summarize_with_deepseek_or_fallback(
         idea=payload.idea,
         recommendations=recommendations,
@@ -377,6 +439,7 @@ async def ideate(project_id: str, payload: IdeateRequest, user_id: str = Depends
     context["summary"] = summary
     context["recommendations"] = recommendations
     context["updated_at"] = datetime.now(timezone.utc).isoformat()
+    _update_advisory_board_decision(state, project, research_goal_text(state))
     path = save_research_state(project_id, state)
     return {"state": normalize_research_state(state), "context": context, "path": str(path)}
 
@@ -408,6 +471,18 @@ async def ideate_stream(
     prior_messages = list(context.get("messages") or [])
     combined_goal = research_goal_text(state, payload.idea)
     recommendations = recommend_components(catalogue=catalogue, goal=combined_goal)
+    # Suggest a target board early, but never mutate the project from chat.
+    try:
+        from services.board_selection import select_board_for_plan
+        decision = select_board_for_plan(plan=combined_goal, components=state.get("selected_components") or [], current_board_id=project.board_id)
+        state["board_selection"] = decision
+        state["target_board_id"] = (
+            decision.get("selected_board_id")
+            if decision.get("source") in {"explicit", "requirements"}
+            else None
+        )
+    except Exception:
+        pass
     stage = state.get("stage", "ideation")
 
     async def events():
@@ -482,14 +557,16 @@ async def ideate_stream(
         context["summary"] = summary
         context["recommendations"] = current_recommendations
         context["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _update_advisory_board_decision(state, project, research_goal_text(state))
         path = save_research_state(project_id, state)
-        yield _research_sse({
+        done_event = {
             "type": "done",
             "state": normalize_research_state(state),
             "context": context,
             "path": str(path),
             "degraded": degraded,
-        })
+        }
+        yield _research_sse(done_event)
 
     return StreamingResponse(
         events(),
@@ -530,7 +607,12 @@ def select_components(project_id: str, payload: SelectRequest, user_id: str = De
         # and coding chat keep showing the pre-research board for the entire
         # research conversation, which is the "wrong board wins" bug.
         board = _apply_research_target_board(session, project, selected, state)
-        state["target_board_id"] = board.id
+        decision = state.get("board_selection") or {}
+        state["target_board_id"] = board.id if board else (
+            decision.get("selected_board_id")
+            if decision.get("source") in {"explicit", "requirements"}
+            else None
+        )
         session.commit()
 
         component_context = resolve_component_context(
@@ -574,6 +656,8 @@ async def stream_phase3_verification(
         if not selected:
             raise HTTPException(status_code=422, detail="Select at least one component before starting Phase 3.")
         board = _apply_research_target_board(session, project, selected, state)
+        if board is None:
+            raise HTTPException(status_code=422, detail="Apply a suggested target board before starting Phase 3.")
         state["target_board_id"] = board.id
         session.commit()
         project_name = project.name
@@ -871,11 +955,16 @@ async def stream_phase3_verification(
         state["stage"] = "final_review"
         save_research_state(project_id, state)
         background_tasks.add_task(_sync_project_files, project_id, user_id)
-        yield _research_sse({
+        done_event = {
             "type": "done",
             "state": normalize_research_state(state),
             "artifacts": ["components.md", "verification.md", "pin-diagram.md", "connection-diagram.md", "configuration.md", "pin-config.json", "final-review.md"],
-        })
+        }
+        try:
+            done_event["applied_board_id"] = board.id
+        except Exception:
+            pass
+        yield _research_sse(done_event)
 
     return StreamingResponse(
         events(),
@@ -1000,6 +1089,8 @@ async def advance_research_workflow(
             if not selected:
                 raise HTTPException(status_code=422, detail="Select at least one component before confirming.")
             board = _apply_research_target_board(session, project, selected, state)
+            if board is None:
+                raise HTTPException(status_code=422, detail="Apply a suggested target board before confirming components.")
             state["target_board_id"] = board.id
             state["selected_components"] = selected
             state["decision_notes"] = payload.notes.strip()
