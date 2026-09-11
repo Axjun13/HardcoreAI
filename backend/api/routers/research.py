@@ -33,6 +33,7 @@ from services.projects import get_project_or_404
 from services.hardware import workspace_dir
 from services.research import (
     condense_research_with_deepseek,
+    evaluate_idea_understanding,
     load_research_state,
     new_research_context,
     normalize_research_state,
@@ -114,6 +115,15 @@ def _load_state_with_project_board(project_id: str, project) -> dict[str, Any]:
             "source": "project_configuration",
         }
         save_research_state(project_id, state)
+    elif (
+        state["board_selection"].get("source") == "requirements"
+        and state["board_selection"].get("confidence") == "low"
+    ):
+        # Clear stale suggestions created by older versions which exposed the
+        # top weak heuristic match as though it were a recommendation.
+        state["target_board_id"] = None
+        state["target_board_label"] = None
+        save_research_state(project_id, state)
     return state
 
 
@@ -127,9 +137,13 @@ def _update_advisory_board_decision(state: dict[str, Any], project, plan: str) -
         current_board_id=project.board_id,
     )
     state["board_selection"] = decision
+    # A generic capability such as Wi-Fi can match hundreds of boards.  Do
+    # not present the alphabetical winner as a real recommendation; wait for
+    # an explicit controller or enough requirements to reach medium confidence.
     board_id = (
         decision.get("selected_board_id")
         if decision.get("source") in {"explicit", "requirements"}
+        and decision.get("confidence") in {"medium", "high"}
         else None
     )
     board = registry.get(board_id) if board_id else None
@@ -168,15 +182,19 @@ def _apply_research_target_board(
         current_board_id=project.board_id,
     )
     state["board_selection"] = decision
+    # A board chosen in the header or accepted from a suggestion is an
+    # explicit project decision and must never be overwritten by a weak
+    # heuristic.  Only a well-supported ranking may fill an empty target.
     board_id = (
-    selected_target_board_id(selected)
-    or (
-        decision.get("selected_board_id")
-        if decision.get("source") in {"explicit", "requirements"}
-        else None
+        selected_target_board_id(selected)
+        or project.board_id
+        or (
+            decision.get("selected_board_id")
+            if decision.get("source") in {"explicit", "requirements"}
+            and decision.get("confidence") in {"medium", "high"}
+            else None
+        )
     )
-    or project.board_id
-)
     device = registry.get(board_id)
     if not device:
         return None
@@ -415,6 +433,7 @@ async def ideate(project_id: str, payload: IdeateRequest, user_id: str = Depends
         state["target_board_id"] = (
             decision.get("selected_board_id")
             if decision.get("source") in {"explicit", "requirements"}
+            and decision.get("confidence") in {"medium", "high"}
             else None
         )
     except Exception:
@@ -479,6 +498,7 @@ async def ideate_stream(
         state["target_board_id"] = (
             decision.get("selected_board_id")
             if decision.get("source") in {"explicit", "requirements"}
+            and decision.get("confidence") in {"medium", "high"}
             else None
         )
     except Exception:
@@ -494,6 +514,35 @@ async def ideate_stream(
             else "Comparing the component tradeoffs"
         )
         yield _research_sse({"type": "status", "text": status})
+        if stage == "ideation":
+            evaluation = await evaluate_idea_understanding(
+                conversation="\n".join(
+                    f"{str(item.get('role', 'user')).upper()}: {str(item.get('content', '')).strip()}"
+                    for item in prior_messages + [{"role": "user", "content": payload.idea}]
+                    if str(item.get("content", "")).strip()
+                ),
+                provider=payload.provider,
+                clarification_rounds=int(context.get("clarification_rounds") or 0),
+            )
+            state["idea_understanding"] = evaluation
+            context["idea_understanding"] = evaluation
+            yield _research_sse({"type": "understanding", "understanding": evaluation})
+            if evaluation["status"] == "READY":
+                summary = (
+                    "I think I have enough to understand your idea.\n\n"
+                    f"**Here's what I'll research:**\n{evaluation['summary']}\n\n"
+                    "Does this accurately reflect what you want?"
+                )
+                state.setdefault("ideas", []).append(payload.idea)
+                state["summary"] = summary
+                state["stage"] = "idea_confirmation"
+                context["messages"] = prior_messages + [{"role": "user", "content": payload.idea}, {"role": "assistant", "content": summary}]
+                context["summary"] = summary
+                context["updated_at"] = datetime.now(timezone.utc).isoformat()
+                path = save_research_state(project_id, state)
+                yield _research_sse({"type": "confirmation", "state": normalize_research_state(state), "context": context, "path": str(path)})
+                yield _research_sse({"type": "done", "state": normalize_research_state(state), "context": context, "path": str(path)})
+                return
         current_recommendations = recommendations
         if stage == "component_selection":
             preferred_ids = await _discover_research_components(
@@ -550,6 +599,9 @@ async def ideate_stream(
             state["summary"] = summary
             state["condensed_state"] = ""
             state["recommendations"] = current_recommendations
+            if stage == "ideation":
+                context["clarification_rounds"] = int(context.get("clarification_rounds") or 0) + 1
+                state["clarification_rounds"] = context["clarification_rounds"]
         context["messages"] = prior_messages + [
             {"role": "user", "content": payload.idea},
             {"role": "assistant", "content": summary},
@@ -1007,6 +1059,15 @@ async def advance_research_workflow(
                     "The latest state has been reloaded; review it and confirm again."
                 ),
             )
+    if stage == "idea_confirmation":
+        if action == "edit":
+            state["stage"] = "ideation"
+            save_research_state(project_id, state)
+            return {"state": normalize_research_state(state), "artifacts": [], "act_mode": False}
+        if action != "confirm":
+            raise HTTPException(status_code=409, detail="Confirm the idea or choose Edit first.")
+        state["stage"] = "ideation"
+        stage = "ideation"
     artifacts: list[str] = []
     install_results: list[dict[str, Any]] = []
     discovered_ids: list[str] = []

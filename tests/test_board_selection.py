@@ -49,6 +49,18 @@ def test_wireless_plan_moves_default_stm32_to_capable_board():
     assert {"wifi", "bluetooth"}.issubset(decision["requirements"]["connectivity"])
 
 
+def test_wifi_only_plan_is_not_a_confident_board_recommendation():
+    decision = select_board_for_plan(
+        plan="Send measurements to a dashboard over Wi-Fi.",
+        components=[],
+        current_board_id=None,
+    )
+
+    # Wi-Fi narrows the field but does not distinguish between the many
+    # compatible ESP and Wi-Fi-capable boards.
+    assert decision["confidence"] == "low"
+
+
 def test_explicit_controller_component_is_authoritative():
     decision = select_board_for_plan(
         plan="Read an OLED over I2C.",

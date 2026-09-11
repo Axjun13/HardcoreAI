@@ -62,6 +62,7 @@
     Brain,
     Gauge,
     ChevronDown,
+    MoreHorizontal,
     Github,
     LogOut,
     UserRound,
@@ -304,6 +305,22 @@
       $workspaceStore.boardCatalog.map((b) => b.family).filter(Boolean),
     ),
   ].sort();
+  // The header target picker intentionally ignores the configurator's search
+  // filters: it must always offer the entire board catalogue.
+  $: headerBoardGroups = (() => {
+    const byFamily = new Map<string, any[]>();
+    for (const board of $workspaceStore.boardCatalog) {
+      const family = board.family || "Other";
+      if (!byFamily.has(family)) byFamily.set(family, []);
+      byFamily.get(family)!.push(board);
+    }
+    return [...byFamily.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([family, boards]) => [
+        family,
+        boards.slice().sort((a, b) => a.label.localeCompare(b.label)),
+      ]) as [string, any[]][];
+  })();
 
   // The configurator is available from View, but no longer consumes half the
   // workspace on every launch.
@@ -452,6 +469,7 @@
   // Decoupled panel states
   let showSidebar = true;
   let showViewDropdown = false;
+  let showHeaderOverflow = false;
   let showAccountMenu = false;
   let choosingAnotherUser = false;
   let html2canvas: any = null;
@@ -1612,6 +1630,9 @@
     if (showAccountMenu && !target.closest(".account-menu-container")) {
       showAccountMenu = false;
     }
+    if (showHeaderOverflow && !target.closest(".header-overflow-menu-container")) {
+      showHeaderOverflow = false;
+    }
   }}
 />
 {#if !$authState.user}
@@ -1676,9 +1697,24 @@
       <div class="logo-section">
         <div class="logo-text">HARDCORE<span>AI</span></div>
         {#if $workspaceStore.activeProjectId && !$workspaceStore.showWelcomeScreen}
-          <div class="target-tag-pill">
-            <span>Target: {boardLabel}</span>
-          </div>
+          <label class="target-tag-pill" title="Change the target board">
+            <span class="target-tag-prefix">Target:</span>
+            <select
+              aria-label="Target board"
+              value={projectBoardId || ""}
+              onchange={(event) => actions.setSelectedBoard(event.currentTarget.value as any, true)}
+            >
+              <option value="">Select a board</option>
+              {#each headerBoardGroups as [family, boards]}
+                <optgroup label={family}>
+                  {#each boards as board}
+                    <option value={board.id}>{board.label}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+            <ChevronDown size={13} aria-hidden="true" />
+          </label>
         {/if}
       </div>
 
@@ -1754,6 +1790,30 @@
           <Brain size={12} />
           <span>{workspaceView === "research" ? "IDE" : "Research"}</span>
         </button>
+      </div>
+
+      <div class="header-overflow-menu-container">
+        <button
+          type="button"
+          class="header-overflow-trigger"
+          aria-label="More workspace actions"
+          aria-expanded={showHeaderOverflow}
+          onclick={() => (showHeaderOverflow = !showHeaderOverflow)}
+          title="More workspace actions"
+        ><MoreHorizontal size={18} /></button>
+        {#if showHeaderOverflow}
+          <div class="header-overflow-menu" role="menu">
+            <button type="button" role="menuitem" onclick={() => { actions.setActiveSidebarTab("rag"); showHeaderOverflow = false; }}><Database size={14} />RAG documents</button>
+            <button type="button" role="menuitem" onclick={() => { takeScreenshot(); showHeaderOverflow = false; }}><Camera size={14} />Take screenshot</button>
+            <button type="button" role="menuitem" onclick={() => { actions.setActiveSidebarTab("search"); showHeaderOverflow = false; }}><Search size={14} />Search workspace</button>
+            <button type="button" role="menuitem" onclick={() => { showSidebar = !showSidebar; showHeaderOverflow = false; }}><FolderOpen size={14} />Toggle left sidebar</button>
+            <button type="button" role="menuitem" onclick={() => { actions.setTerminalOpen(!$workspaceStore.terminalOpen); showHeaderOverflow = false; }}><MonitorPlay size={14} />Toggle terminal</button>
+            <button type="button" role="menuitem" onclick={() => { showConfigurator = !showConfigurator; showHeaderOverflow = false; }}><Settings size={14} />Embedded configurator</button>
+            <button type="button" role="menuitem" onclick={() => { showCopilot = !showCopilot; showHeaderOverflow = false; }}><Brain size={14} />AI Copilot</button>
+            <button type="button" role="menuitem" onclick={() => { showReadme = true; showHeaderOverflow = false; }}><BookOpen size={14} />Getting started</button>
+            <button type="button" role="menuitem" onclick={() => { toggleTheme(); showHeaderOverflow = false; }}>{#if isLightTheme}<Sun size={14} />{:else}<Moon size={14} />{/if}Toggle theme</button>
+          </div>
+        {/if}
       </div>
 
       <!-- Connectivity Status & Controls -->

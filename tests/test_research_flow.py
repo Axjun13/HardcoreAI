@@ -1,5 +1,10 @@
+import asyncio
+
 from schemas import ComponentDefinition, Pin
+import services.research as research_service
 from services.research import (
+    MAX_CLARIFICATION_ROUNDS,
+    evaluate_idea_understanding,
     new_research_context,
     normalize_research_state,
     research_chat_messages,
@@ -10,6 +15,54 @@ from services.research import (
     selected_target_board_id,
     selected_component_ids,
 )
+
+
+def test_understanding_evaluator_returns_structured_ready_result(monkeypatch):
+    async def complete(*_args, **_kwargs):
+        return '{"status":"READY","understanding":96,"covered":["goal","scope","output"],"missing":[],"reason":"Defined.","summary":"Build a battery-powered garden monitor."}'
+
+    monkeypatch.setattr(research_service.llm, "complete", complete)
+    result = asyncio.run(evaluate_idea_understanding(
+        conversation=("USER: Build a battery-powered garden monitor that reports soil moisture.\n"
+                      "USER: It will send readings over Wi-Fi to a phone dashboard.\n"
+                      "USER: It must last a week between charges and be safe outdoors."),
+        provider="cloud",
+    ))
+
+    assert result["status"] == "READY"
+    assert result["understanding"] == 75
+    assert result["missing"] == []
+
+
+def test_understanding_evaluator_failure_has_bounded_non_looping_fallback(monkeypatch):
+    async def unavailable(*_args, **_kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(research_service.llm, "complete", unavailable)
+    result = asyncio.run(evaluate_idea_understanding(
+        conversation="A small embedded monitor.",
+        provider="cloud",
+        clarification_rounds=MAX_CLARIFICATION_ROUNDS,
+    ))
+
+    assert result["status"] == "READY"
+    assert result["understanding"] == 100
+    assert result["degraded"] is True
+
+
+def test_understanding_evaluator_caps_short_vague_exchange(monkeypatch):
+    async def complete(*_args, **_kwargs):
+        return '{"status":"READY","understanding":70,"covered":["goal","scope"],"missing":[],"reason":"Defined.","summary":"Energy monitor."}'
+
+    monkeypatch.setattr(research_service.llm, "complete", complete)
+    result = asyncio.run(evaluate_idea_understanding(
+        conversation="USER: I have to make an energy monitoring system.\nUSER: Mains electricity usage.",
+        provider="cloud",
+    ))
+
+    assert result["status"] == "NEEDS_CLARIFICATION"
+    assert result["understanding"] <= 35
+    assert result["missing"]
 
 
 def test_research_prompt_is_conversational_during_ideation_and_decisive_later():
@@ -129,6 +182,21 @@ def test_recommendations_prioritize_discovered_or_ai_named_components():
     )
 
     assert result[0]["id"] == "max30102"
+
+
+def test_recommendations_do_not_pad_with_unrelated_catalogue_items():
+    catalogue = {
+        "energy-meter": _component("energy-meter", "Energy Meter", "Sensor", "Measures mains energy usage"),
+        "relay": _component("relay", "Relay", "Actuator", "Switch a load"),
+        "oled": _component("oled", "OLED Display", "Display", "Shows readings"),
+    }
+
+    result = recommend_components(
+        catalogue=catalogue,
+        goal="I need a mains electricity energy meter.",
+    )
+
+    assert [item["id"] for item in result] == ["energy-meter"]
 
 
 def test_research_goal_includes_assistant_part_suggestions():

@@ -108,6 +108,11 @@
       help: "Talk it through with the agent. Confirm only when the requirements feel right.",
       action: "Confirm idea",
     },
+    idea_confirmation: {
+      label: "Confirm understanding",
+      help: "Review the captured idea before research and component planning begin.",
+      action: "Confirm & Continue",
+    },
     component_selection: {
       label: "Choose components",
       help: "Review the plan and component tradeoffs, then select the parts to use.",
@@ -661,7 +666,7 @@
         <h1>{stageCopy[stage]?.label}</h1>
         <p>{stageCopy[stage]?.help}</p>
       </div>
-      {#if state?.target_board_id && suggestionVisible}
+      {#if false && state?.target_board_id && suggestionVisible}
         <div class="board-suggestion">
           <div class="suggestion-icon">✦</div>
 
@@ -718,7 +723,26 @@
       </div>
     </header>
 
+    {#if (stage === "ideation" || stage === "idea_confirmation") && state?.idea_understanding}
+      <section class="understanding-card persistent-understanding" aria-label="Idea understanding progress">
+        <div><strong>Understanding your idea</strong><span>{state.idea_understanding.understanding || 0}%</span></div>
+        <progress max="100" value={state.idea_understanding.understanding || 0}></progress>
+        <p>{state.idea_understanding.reason}</p>
+        <small>Covered: {(state.idea_understanding.covered || []).join(" · ") || "Collecting the essentials"}</small>
+        {#if state.idea_understanding.missing?.length}<small>Still needed: {state.idea_understanding.missing.join(" · ")}</small>{/if}
+      </section>
+    {/if}
+
     <div class="conversation" bind:this={conversationEl}>
+      {#if false && (stage === "ideation" || stage === "idea_confirmation") && state?.idea_understanding}
+        <section class="understanding-card" aria-label="Idea understanding progress">
+          <div><strong>Understanding your idea</strong><span>{state.idea_understanding.understanding || 0}%</span></div>
+          <progress max="100" value={state.idea_understanding.understanding || 0}></progress>
+          <p>{state.idea_understanding.reason}</p>
+          <small>Covered: {(state.idea_understanding.covered || []).join(" · ") || "Collecting the essentials"}</small>
+          {#if state.idea_understanding.missing?.length}<small>Still needed: {state.idea_understanding.missing.join(" · ")}</small>{/if}
+        </section>
+      {/if}
       {#if stage === "verification"}
         <section
           class="phase3-monitor {loading
@@ -961,6 +985,25 @@
           ></textarea>
         </section>
       {/if}
+
+      {#if state?.target_board_id && suggestionVisible}
+        <article class="message assistant-suggestion arriving" aria-live="polite">
+          <div class="avatar">AI</div>
+          <div class="suggestion-bubble">
+            <strong>I found a board suggestion</strong>
+            {#if revealedSuggestion}
+              <p>{state.target_board_label || state.target_board_id} looks like the best fit for this project.</p>
+              <div class="suggestion-actions">
+                <button class="apply-btn" onclick={() => applySuggestedBoard(state.target_board_id)}>Use this board</button>
+                <button class="dismiss-btn" onclick={() => dismissSuggestion()}>Not now</button>
+              </div>
+            {:else}
+              <p>I have a suggested board based on your project details.</p>
+              <button class="apply-btn" onclick={() => { revealedSuggestion = true; }}>Show suggestion</button>
+            {/if}
+          </div>
+        </article>
+      {/if}
     </div>
 
     <footer>
@@ -977,7 +1020,7 @@
         </div>
       {/if}
       {#if notice}<div class="notice">{notice}</div>{/if}
-      {#if stage !== "act"}
+      {#if stage !== "act" && stage !== "idea_confirmation"}
         <div class="composer">
           <textarea
             bind:value={input}
@@ -999,6 +1042,12 @@
           >
         </div>
       {/if}
+      {#if stage === "idea_confirmation"}
+        <div class="confirmation-actions">
+          <button class="edit" onclick={() => advance("edit")} disabled={loading}>Edit</button>
+          <button class="confirm" onclick={() => advance()} disabled={loading}>Confirm & Continue <ChevronRight size={15} /></button>
+        </div>
+      {:else}
       <button
         class="confirm"
         onclick={() => advance()}
@@ -1010,6 +1059,7 @@
           size={15}
         />
       </button>
+      {/if}
       <div class="hint">
         Confirm means this stage is authoritative. You can still revise the
         final plan before Act mode.
@@ -1255,6 +1305,13 @@
     padding: 28px max(28px, calc((100% - 900px) / 2));
     scrollbar-gutter: stable;
   }
+  .persistent-understanding {
+    flex: none;
+    margin: 14px max(28px, calc((100% - 900px) / 2)) 0;
+    position: relative;
+    z-index: 3;
+    box-shadow: 0 9px 22px rgba(0, 0, 0, 0.16);
+  }
   .message {
     display: grid;
     grid-template-columns: 36px 1fr;
@@ -1494,6 +1551,23 @@
     background: var(--bg-secondary);
     padding: 7px;
   }
+  .understanding-card { margin: 0 0 14px; padding: 13px; border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-secondary); }
+  .understanding-card > div { display: flex; justify-content: space-between; font-size: 13px; }
+  .understanding-card progress { width: 100%; height: 8px; margin: 9px 0 5px; accent-color: var(--accent-violet); }
+  .understanding-card p, .understanding-card small { display: block; margin: 4px 0; color: var(--text-muted); font-size: 11px; }
+  .assistant-suggestion { padding-bottom: 8px; }
+  .suggestion-bubble {
+    max-width: 440px;
+    padding: 12px 14px;
+    border: 1px solid rgba(124, 58, 237, 0.42);
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(124, 58, 237, 0.16), rgba(6, 182, 212, 0.08));
+  }
+  .suggestion-bubble strong { font-size: 13px; }
+  .suggestion-bubble p { margin: 5px 0 10px; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+  .confirmation-actions { display: flex; gap: 8px; margin-top: 9px; }
+  .confirmation-actions .confirm { margin-top: 0; }
+  .edit { flex: 0 0 35%; border: 1px solid var(--border-color); border-radius: 9px; background: var(--bg-secondary); color: var(--text-primary); cursor: pointer; }
   .composer textarea {
     flex: 1;
     min-height: 42px;

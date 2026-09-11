@@ -1711,18 +1711,198 @@ input, button, select, textarea {
   align-items: center;
 }
 
-/* Custom Header Pill Dropdown (Non-interactive static Tag) */
+/* Header board picker */
 .target-tag-pill {
   display: flex;
   align-items: center;
   gap: 6px;
   border: 1px solid rgba(139, 92, 246, 0.3);
   background-color: rgba(139, 92, 246, 0.04);
-  padding: 3px 10px;
+  padding: 0 8px 0 10px;
   border-radius: var(--radius-md);
   font-size: 0.7rem;
   font-weight: 500;
   color: var(--text-active);
+  cursor: pointer;
+}
+
+.target-tag-pill:focus-within {
+  border-color: rgba(139, 92, 246, 0.8);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.14);
+}
+
+.target-tag-prefix {
+  white-space: nowrap;
+}
+
+.target-tag-pill select {
+  min-width: 0;
+  max-width: 250px;
+  appearance: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-active);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 5px 0;
+}
+
+.target-tag-pill select option,
+.target-tag-pill select optgroup {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.target-tag-pill > svg {
+  flex: none;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.header-overflow-menu-container {
+  display: none;
+  position: relative;
+  flex: none;
+}
+
+.header-overflow-trigger {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.header-overflow-trigger:hover,
+.header-overflow-trigger[aria-expanded="true"] {
+  color: var(--text-primary);
+  border-color: rgba(139, 92, 246, 0.65);
+  background: var(--accent-violet-muted);
+}
+
+.header-overflow-menu {
+  position: absolute;
+  z-index: 100;
+  top: calc(100% + 7px);
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(160px, 1fr));
+  gap: 3px;
+  width: 340px;
+  padding: 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
+}
+
+.header-overflow-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.73rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.header-overflow-menu button:hover {
+  background: var(--accent-violet-muted);
+  color: var(--text-primary);
+}
+
+/* The command bar is a single-row control surface.  At browser zoom levels
+   the CSS viewport gets narrower, so shrink deliberately rather than letting
+   labels wrap into a second row or collide with neighbouring controls. */
+.helix-header > * {
+  min-width: 0;
+}
+
+.logo-section,
+.command-capsule,
+.connection-status-group,
+.tauri-controls-group {
+  flex-shrink: 1;
+}
+
+.command-capsule,
+.capsule-btn,
+.connection-status,
+.tauri-controls-group,
+.account-trigger {
+  white-space: nowrap;
+}
+
+/* Do not let a partially-shrunk action capsule clip a command label. */
+.command-capsule,
+.capsule-btn {
+  flex-shrink: 0;
+}
+
+@media (max-width: 1500px) {
+  .helix-header { justify-content: flex-start; padding: 0 12px; gap: 8px; }
+  .logo-section { gap: 10px; }
+  .target-tag-pill select { max-width: 210px; }
+  .command-capsule { gap: 2px; padding: 3px 4px; }
+  .capsule-btn { gap: 5px; padding: 6px 9px; }
+  .divider-line { margin: 0 2px; }
+  .tauri-controls-group { margin-left: 8px; gap: 5px !important; }
+  /* Board target and build controls are the primary header actions.  Hide
+     secondary quick-access controls before squeezing/cropping those labels. */
+  .connection-status,
+  .tauri-controls-group > .view-menu-container,
+  .tauri-controls-group > .control-icon-btn,
+  .tauri-controls-group > svg.control-icon-btn,
+  .tauri-controls-group > .readme-trigger,
+  .tauri-controls-group > .close-btn-highlight {
+    display: none !important;
+  }
+  .header-overflow-menu-container {
+    display: block;
+    margin-left: auto;
+  }
+  .connection-status-group {
+    flex: 0 0 auto;
+    margin-left: 8px;
+  }
+}
+
+@media (max-width: 1250px) {
+  .helix-header { padding: 0 8px; gap: 5px; }
+  .logo-text { font-size: 0.92rem; letter-spacing: 0.4px; }
+  .target-tag-pill { gap: 4px; padding-left: 7px; }
+  .target-tag-pill select { max-width: 170px; }
+  .command-capsule .capsule-btn span { display: none; }
+  .command-capsule .capsule-btn { min-width: 31px; padding: 7px 8px; }
+  .connection-status .status-pill > span:last-child { display: none; }
+  .connection-status .status-pill { padding: 7px 8px; }
+  .tauri-controls-group .control-icon-btn > span { display: none; }
+  .tauri-controls-group .control-icon-btn { padding: 6px !important; }
+  .tauri-controls-group { margin-left: 3px; gap: 3px !important; }
+}
+
+@media (max-width: 980px) {
+  .logo-text { display: none; }
+  .target-tag-prefix { display: none; }
+  .target-tag-pill select { max-width: 145px; }
+  .connection-status { display: none; }
+  .tauri-controls-group > .control-icon-btn:nth-of-type(n+4),
+  .tauri-controls-group > .readme-trigger,
+  .tauri-controls-group > .close-btn-highlight { display: none; }
+  .account-trigger > span:not(.account-avatar) { display: none; }
+  .account-trigger { padding: 4px; }
 }
 
 .capsule-more-options {

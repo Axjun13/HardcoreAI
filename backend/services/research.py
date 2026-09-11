@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +26,118 @@ _CONTROLLER_BOARD_IDS = {
     "esp32-devkit-v1": "esp32dev",
     "stm32-blue-pill": "bluepill_f103c8",
 }
+
+MAX_CLARIFICATION_ROUNDS = 4
+
+
+def _user_idea_messages(conversation: str) -> list[str]:
+    """Return user-authored messages from a role-labelled transcript.
+
+    Older callers pass plain text, which is treated as one user message.  This
+    prevents a long assistant question from inflating the apparent amount of
+    information supplied by the user.
+    """
+    labelled = [
+        line.removeprefix("USER:").strip()
+        for line in conversation.splitlines()
+        if line.startswith("USER:") and line.removeprefix("USER:").strip()
+    ]
+    return labelled or ([conversation.strip()] if conversation.strip() else [])
+
+
+def _understanding_limits(conversation: str) -> tuple[int, bool]:
+    """Return a conservative score ceiling and whether READY is possible."""
+    messages = _user_idea_messages(conversation)
+    meaningful = [message for message in messages if len(message.split()) >= 4]
+    user_words = sum(len(message.split()) for message in messages)
+
+    # A detailed one-message brief is welcome, but short back-and-forth answers
+    # need more evidence before the UI claims the idea is mostly understood.
+    if user_words >= 70:
+        return 80, True
+    if len(meaningful) >= 3 and user_words >= 24:
+        return 75, True
+    if len(meaningful) >= 2:
+        return 55, False
+    return 35, False
+
+
+def _understanding_fallback(conversation: str, clarification_rounds: int) -> dict[str, Any]:
+    """Safe continuity result when the evaluator model is unavailable.
+
+    This intentionally becomes ready after a substantive description (or the
+    bounded clarification fallback) so an outage cannot trap somebody in a
+    question loop.
+    """
+    user_messages = _user_idea_messages(conversation)
+    words = " ".join(user_messages).split()
+    covered = ["goal"] if words else []
+    lowered = conversation.casefold()
+    if any(term in lowered for term in ("for ", "users", "customer", "child", "patient", "team")):
+        covered.append("target/audience")
+    if any(term in lowered for term in ("must", "need", "should", "constraint", "budget", "battery", "size")):
+        covered.append("requirements/constraints")
+    score_ceiling, can_be_ready = _understanding_limits(conversation)
+    ready = (can_be_ready and len(words) >= 24) or clarification_rounds >= MAX_CLARIFICATION_ROUNDS
+    return {
+        "status": "READY" if ready else "NEEDS_CLARIFICATION",
+        "understanding": 100 if ready else max(15, min(score_ceiling, len(words) * 3)),
+        "covered": covered,
+        "missing": [] if ready else ["the primary outcome or one essential constraint"],
+        "reason": "Enough context is available to begin research." if ready else "A concise core outcome is still needed.",
+        "summary": " ".join(user_messages)[:1200] or "No idea has been described yet.",
+        "degraded": True,
+    }
+
+
+async def evaluate_idea_understanding(
+    *, conversation: str, provider: str, clarification_rounds: int = 0
+) -> dict[str, Any]:
+    """Assess whether only *essential* ideation details remain unknown."""
+    fallback = _understanding_fallback(conversation, clarification_rounds)
+    prompt = (
+        "Evaluate how well an embedded-product research request is understood. Score ONLY facts explicitly supplied in "
+        "USER messages; assistant questions, guesses, and typical design choices do not count. Use this strict scale: "
+        "0-25 vague concept; 26-45 project plus one concrete context; 46-60 goal, operating context, and intended "
+        "measurement/output; 61-75 also has a meaningful constraint or validation target; 76-100 is a detailed brief. "
+        "READY is allowed only if the user has supplied at least three distinct essentials: goal/problem, operating "
+        "environment or target, intended measurement/output, constraint/safety requirement, or interface/scale. "
+        "Otherwise return NEEDS_CLARIFICATION and name the most useful missing detail. Do not award points for details "
+        "that research could merely infer. Return JSON only with status (READY or NEEDS_CLARIFICATION), understanding "
+        "(0-100), covered (string array), missing (string array), reason, and summary.\n\nCONVERSATION:\n"
+        + conversation[-12000:]
+    )
+    try:
+        raw = await llm.complete(provider or "deepseek", [
+            {"role": "system", "content": "You are a strict completeness evaluator. Output valid JSON only."},
+            {"role": "user", "content": prompt},
+        ])
+        text = str(raw).strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        result = json.loads(text)
+        if not isinstance(result, dict) or result.get("status") not in {"READY", "NEEDS_CLARIFICATION"}:
+            return fallback
+        result["understanding"] = max(0, min(100, int(result.get("understanding", 0))))
+        result["covered"] = [str(value) for value in result.get("covered", [])]
+        result["missing"] = [str(value) for value in result.get("missing", [])]
+        result["reason"] = str(result.get("reason") or "")
+        result["summary"] = str(result.get("summary") or conversation.strip())
+        result["degraded"] = False
+        score_ceiling, can_be_ready = _understanding_limits(conversation)
+        result["understanding"] = min(result["understanding"], score_ceiling)
+        # The model's judgement is advisory: do not let a short, vague exchange
+        # become READY simply because it recognises a familiar product category.
+        if not can_be_ready or len(set(value.casefold() for value in result["covered"])) < 3:
+            result["status"] = "NEEDS_CLARIFICATION"
+            if not result["missing"]:
+                result["missing"] = ["the intended measurement/output and one practical constraint"]
+            if not result["reason"]:
+                result["reason"] = "A little more project-specific detail is needed before research can begin."
+        if clarification_rounds >= MAX_CLARIFICATION_ROUNDS and result["status"] == "NEEDS_CLARIFICATION":
+            result.update({"status": "READY", "understanding": 100, "missing": [],
+                           "reason": "The clarification fallback was reached; confirm or edit the captured understanding."})
+        return result
+    except Exception:
+        return fallback
 
 
 def selected_target_board_id(components: list[dict[str, Any]]) -> str | None:
@@ -121,6 +234,8 @@ def normalize_research_state(state: dict[str, Any]) -> dict[str, Any]:
     normalized.setdefault("decision_notes", "")
     normalized.setdefault("condensed_state", normalized.get("summary", ""))
     normalized.setdefault("stage", "ideation")
+    normalized.setdefault("idea_understanding", {"status": "NEEDS_CLARIFICATION", "understanding": 0, "covered": [], "missing": []})
+    normalized.setdefault("clarification_rounds", 0)
     normalized.setdefault("plan_markdown", "")
     normalized.setdefault("components_markdown", "")
     normalized.setdefault("verification_markdown", "")
@@ -170,6 +285,8 @@ def normalize_research_state(state: dict[str, Any]) -> dict[str, Any]:
         context.setdefault("selected_component_ids", [])
         context.setdefault("selected_components", [])
         context.setdefault("decision_notes", "")
+        context.setdefault("idea_understanding", normalized["idea_understanding"])
+        context.setdefault("clarification_rounds", 0)
         context.setdefault("created_at", _now_iso())
         context.setdefault("updated_at", context["created_at"])
 
@@ -222,6 +339,14 @@ def research_goal_text(state: dict[str, Any], latest: str = "") -> str:
     return "\n".join(dict.fromkeys(parts))
 
 
+_COMPONENT_RANKING_STOP_WORDS = {
+    "about", "after", "also", "and", "are", "build", "could", "for", "from",
+    "have", "idea", "into", "make", "mains", "monitor", "monitoring", "need",
+    "project", "research", "system", "that", "the", "this", "usage", "using",
+    "want", "with", "your",
+}
+
+
 def _component_score(component: ComponentDefinition, terms: set[str]) -> int:
     haystack = " ".join([
         component.id,
@@ -230,7 +355,12 @@ def _component_score(component: ComponentDefinition, terms: set[str]) -> int:
         component.description,
         " ".join(component.aliases or []),
     ]).casefold()
-    score = sum(3 for term in terms if term and term in haystack)
+    # Whole-word matching prevents ordinary conversation words from matching
+    # nearly every catalogue row and turning arbitrary entries into suggestions.
+    score = sum(
+        3 for term in terms
+        if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", haystack)
+    )
     if component.library_ids or component.library_name:
         score += 1
     if component.buy_links:
@@ -251,6 +381,7 @@ def recommend_components(
         word.strip(".,;:()[]{}").casefold()
         for word in goal.split()
         if len(word.strip(".,;:()[]{}")) >= 3
+        and word.strip(".,;:()[]{}").casefold() not in _COMPONENT_RANKING_STOP_WORDS
     }
     lowered_goal = goal.casefold()
     mentioned_ids = []
@@ -274,9 +405,16 @@ def recommend_components(
             component.name,
         ),
     )
+    # Do not pad a short result with zero-relevance catalogue rows.  An empty
+    # list is more useful than suggesting a random display or relay.
+    relevant = [
+        component for component in ranked
+        if component.id in preferred or _component_score(component, words) > 0
+    ][:limit]
+
     result = []
     registry = load_registry()
-    for component in ranked[:limit]:
+    for component in relevant:
         library_references = list(component.library_ids or [])
         if component.library_name and component.library_name not in library_references:
             library_references.append(component.library_name)

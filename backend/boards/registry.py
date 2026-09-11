@@ -9,6 +9,7 @@ Resolution order for get():
 from __future__ import annotations
 
 import json
+from threading import Lock
 from pathlib import Path
 
 from boards.device import Device
@@ -19,6 +20,7 @@ from boards.stm32_part import derive_package_pin_count
 
 CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "boards_cache.json"
 CUSTOM_PATH = Path(__file__).resolve().parent.parent / "data" / "boards_custom.json"
+FULL_CATALOG_MINIMUM = 1_000
 
 # Curated, hand-verified entries. These always take priority over imported
 # data — if PlatformIO's metadata for a board is ever wrong, override it here
@@ -344,6 +346,7 @@ class BoardRegistry:
         self._imported: dict[str, Device] = {}
         self._custom: dict[str, Device] = {}
         self._catalog: dict[str, Device] = load_catalog()
+        self._catalog_refresh_lock = Lock()
         self._load_cache()
         self._load_custom()
 
@@ -452,10 +455,14 @@ class BoardRegistry:
         "ESP32": 14, ...}) rather than a bare total, since a single number
         hides which platform(s) actually came back with 0 (e.g. `pio` not
         finding a match, or a query string PlatformIO doesn't recognize)."""
-        self._imported = {}
+        # Build a replacement cache first.  The previous implementation cleared
+        # the working catalogue before invoking PlatformIO; a transient CLI or
+        # network failure then downgraded a 1,200-board catalogue to the small
+        # curated seed on the next reload.
+        rebuilt: dict[str, Device] = {}
         breakdown: dict[str, int] = {}
         arduino_imported = import_arduino_framework_boards()
-        self._imported.update({d.id: self._reclassify(d) for d in arduino_imported})
+        rebuilt.update({d.id: self._reclassify(d) for d in arduino_imported})
         breakdown["Arduino-framework"] = len(arduino_imported)
 
         # TI is queried explicitly as PlatformIO does not include it in the
@@ -463,10 +470,28 @@ class BoardRegistry:
         # keep every currently PlatformIO-listed TI target discoverable.
         for query in ("STM32", "ESP32", "ESP8266", "MSP430", "MSP432", "Tiva"):
             imported = import_boards(query)
-            self._imported.update({d.id: self._reclassify(d) for d in imported})
+            rebuilt.update({d.id: self._reclassify(d) for d in imported})
             breakdown[query] = len(imported)
-        self._write_cache()
+        if rebuilt:
+            self._imported = rebuilt
+            self._write_cache()
         return breakdown
+
+    def ensure_full_catalog(self) -> bool:
+        """Populate the full PlatformIO catalogue the first time it is needed.
+
+        Releases do not rely on a machine-local ignored cache.  When a fresh
+        install starts with only the curated seed, the first board-list request
+        performs the same import as the old manual Refresh button.  The lock
+        keeps concurrent browser requests from starting duplicate imports.
+        """
+        if len(self.list()) >= FULL_CATALOG_MINIMUM:
+            return False
+        with self._catalog_refresh_lock:
+            if len(self.list()) >= FULL_CATALOG_MINIMUM:
+                return False
+            self.refresh_all()
+            return len(self.list()) >= FULL_CATALOG_MINIMUM
     
     def get(self, board_id: str) -> Device | None:
         device = self._custom.get(board_id) or _SEED.get(board_id) or self._imported.get(board_id) or self._catalog.get(board_id)

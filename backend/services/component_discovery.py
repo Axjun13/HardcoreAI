@@ -87,7 +87,11 @@ async def propose_component_candidates(
                 "one-sentence description, aliases, known PlatformIO/Arduino library ids (or []), and a "
                 "search_query. Prefer exact part numbers. Include required power, charging, sensing, display, "
                 "storage, and interface parts—not generic concepts. Do not invent URLs, prices, or pinouts. "
-                "Return 3-8 items. Existing catalogue names may be reused when suitable."
+                "Recommend only parts justified by the stated requirements; never pad the list with unrelated modules. "
+                "If key information is missing, return fewer items rather than guessing. For mains-powered or high-voltage "
+                "projects, do not propose a raw mains circuit: prefer an isolated, purpose-built measurement module and call "
+                "out the safety/isolation requirement in its description. Do not invent URLs, prices, or pinouts. Return 1-8 "
+                "items. Existing catalogue names may be reused when suitable."
             ),
         },
         {

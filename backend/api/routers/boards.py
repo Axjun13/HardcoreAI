@@ -32,6 +32,7 @@ def list_boards(
     q: str | None = None,
 ) -> list[dict]:
     """List boards with composable catalog filters and free-text search."""
+    registry.ensure_full_catalog()
     boards = registry.list()
     if family:
         boards = [b for b in boards if family.lower() in b.family.lower()]
