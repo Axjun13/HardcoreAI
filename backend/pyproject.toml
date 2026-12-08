@@ -19,6 +19,7 @@ dependencies = [
     "chromadb>=1.5.9",
     "fastembed>=0.8.0",
     "ddgs>=6.0.0",
+    "pyserial>=3.5",
 ]
 
 [dependency-groups]

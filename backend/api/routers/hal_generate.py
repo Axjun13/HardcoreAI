@@ -9,12 +9,13 @@ from core.security import get_current_user_id
 from db.models import CodeFileRow, ProjectRow
 from db.session import db_session
 from services.projects import get_project_or_404
-from .hal_codegen import generate_hal_files,UnsupportedFamilyError
-from .arduino_codegen import generate_arduino_files
-from .espidf_codegen import generate_espidf_files
+from .hal_codegen import generate_hal_files, hal_capabilities, UnsupportedFamilyError
+from .arduino_codegen import arduino_capabilities, generate_arduino_files
+from .espidf_codegen import espidf_capabilities, generate_espidf_files
 from boards.registry import registry
 from boards.device import uses_arduino_framework, uses_espidf_framework
 from boards.stm32_metadata import validate_peripherals
+from services.hal_params import HALConfigError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -27,10 +28,20 @@ class PeripheralConfig(BaseModel):
     params: dict = {}
 
 
+class PinSetting(BaseModel):
+    pin: str
+    signal: str = ""
+    mode: str = ""
+    pull: str = ""
+    speed: str = ""
+    label: str = ""
+
+
 class GenerateHALRequest(BaseModel):
     project_id: str
     board: str
     peripherals: list[PeripheralConfig]
+    pins: list[PinSetting] = []  # only the pins the user edited in the pin editor
 
 
 class GeneratedFile(BaseModel):
@@ -40,6 +51,25 @@ class GeneratedFile(BaseModel):
 
 class GenerateHALResponse(BaseModel):
     files: list[GeneratedFile]
+
+
+def capabilities_for(board: str) -> dict:
+    device = registry.get(board)
+    if device and uses_arduino_framework(device):
+        return arduino_capabilities(board)
+    if device and uses_espidf_framework(device):
+        return espidf_capabilities(board)
+    return hal_capabilities(board)
+
+
+@router.get("/api/generate-hal/capabilities")
+def generate_hal_capabilities(board: str, user_id: str = Depends(get_current_user_id)) -> dict:
+    """Peripherals and settings the generator really produces for this board."""
+    try:
+        return capabilities_for(board)
+    except UnsupportedFamilyError as e:
+        return {"framework": "none", "family": "", "chip_data": False, "pins": False,
+                "peripherals": {}, "reason": str(e)}
 
 
 @router.post("/api/generate-hal", response_model=GenerateHALResponse)
@@ -59,6 +89,13 @@ def generate_hal(
             for p in req.peripherals
         ]
         try:
+            caps = capabilities_for(req.board)["peripherals"]
+            unsupported = [p["id"] for p in peripheral_dicts if p["id"] not in caps]
+            if unsupported:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Can't generate {', '.join(unsupported)} for {req.board}.",
+                )
             device = registry.get(req.board)
             if uses_arduino_framework(device):
                 generated = generate_arduino_files(board=req.board, peripherals=peripheral_dicts)
@@ -68,7 +105,7 @@ def generate_hal(
                 if device:
                     validation = validate_peripherals(
                         device.mcu,
-                        [p["id"] for p in peripheral_dicts],
+                        [p["id"] for p in peripheral_dicts if p["id"] not in ("systick", "sys")],
                     )
                     if validation.get("metadata_available") and validation.get("missing"):
                         raise HTTPException(
@@ -78,8 +115,12 @@ def generate_hal(
                                 f"{', '.join(validation['missing'])}"
                             ),
                         )
-                generated = generate_hal_files(board=req.board, peripherals=peripheral_dicts)
-        except UnsupportedFamilyError as e:
+                generated = generate_hal_files(
+                    board=req.board,
+                    peripherals=peripheral_dicts,
+                    pins=[pin.model_dump() for pin in req.pins],
+                )
+        except (UnsupportedFamilyError, HALConfigError) as e:
             raise HTTPException(status_code=400, detail=str(e))
 
         written: list[GeneratedFile] = []

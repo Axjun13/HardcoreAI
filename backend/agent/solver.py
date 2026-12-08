@@ -13,7 +13,7 @@ import copy
 from functools import partial
 
 import llm
-from .parser import AgentTrace, run_phase
+from .parser import AgentTrace, run_phase, tool_schemas
 from .tools import CodingToolbox
 from services.library_service import list_installed
 # ---------------------------------------------------------------------------
@@ -363,6 +363,13 @@ There are TWO different tools — do not confuse them:
     → If no board is connected it will say so — relay that to the user,
       do not treat it as a code error
 
+  read_serial(seconds)
+    → Reads what the running board prints on its serial port (read-only)
+    → Call when the user asks whether the flashed firmware works, what it
+      prints, or to debug runtime behaviour (wrong readings, resets, hangs)
+    → Compare the output with what the code should print; if it is empty or
+      garbled, check the baud rate and the UART/Serial setup first
+
 build() pauses for approval unless session auto-approve is enabled. flash()
 always pauses for a separate explicit approval, even when auto-approve is on.
 Do NOT pass confirmed=true and do NOT also call ask_user to confirm — the tools
@@ -562,6 +569,59 @@ def _entrypoint_for(device) -> tuple[str, str]:
 # Public API \u2014 single conversational agent phase
 # ---------------------------------------------------------------------------
 
+async def _stage_pin_header(toolbox, device, research_state: dict, on_event) -> str:
+    """Write include/board_pins.h from the approved pin map and tell the agent.
+
+    The header is staged as a normal diff proposal (nothing is saved until the
+    user allows it). Returns a prompt note, or "" when there is no usable map.
+    """
+    from services.pin_setup import PIN_HEADER_PATH, framework_for, render_pin_header
+
+    assignments = research_state.get("pin_assignments") or []
+    if device is None or not assignments:
+        return ""
+    toolbox.pin_assignments = assignments  # generate_hal sets up these exact pins
+    try:
+        content = render_pin_header(
+            board_id=device.id,
+            framework=framework_for(device),
+            arch=str(getattr(device, "arch", "") or ""),
+            assignments=assignments,
+        )
+    except Exception:  # noqa: BLE001 — a header is a convenience, never a blocker
+        return ""
+    if not content:
+        return ""
+    current = (toolbox.files.get(PIN_HEADER_PATH) or {}).get("content")
+    if current != content:
+        toolbox.files[PIN_HEADER_PATH] = {"language": "c", "content": content}
+        for path in toolbox.drain_pending_changes():
+            if on_event is None:
+                continue
+            meta = toolbox.files.get(path)
+            try:
+                await on_event({
+                    "type": "proposal",
+                    "step": -1,
+                    "path": path,
+                    "code": (meta or {}).get("content", ""),
+                    "old": (toolbox.baseline.get(path) or {}).get("content", ""),
+                    "deleted": meta is None,
+                })
+            except Exception:  # noqa: BLE001
+                pass
+    return (
+        f"PIN HEADER: {PIN_HEADER_PATH} holds every pin from the approved pin map as named "
+        "constants (and bus setup where the framework needs it). #include \"board_pins.h\" and use "
+        "those names. Do not hard-code or change pin numbers; only write the application logic."
+        + (
+            " For STM32 HAL, generate_hal also writes src/hal/msp_init.c (peripheral clocks and pin "
+            "alternate functions for these pins), so never define HAL_*_MspInit yourself."
+            if framework_for(device) == "hal" else ""
+        )
+    )
+
+
 async def run_agent_phase(
     *,
     provider: str,
@@ -575,6 +635,7 @@ async def run_agent_phase(
     messages: list[dict] | None = None,
     build_output: str = "",
     auto_approve: bool = False,
+    probe: str | None = None,
     on_event=None,
     device=None,
     agent_run_id: str | None = None,
@@ -621,6 +682,7 @@ async def run_agent_phase(
         project_id=project_id,
         build_output=build_output,
         auto_approve=auto_approve,
+        probe=probe,
       target_board_id=(device.id if device else None),
     )
 
@@ -663,6 +725,9 @@ async def run_agent_phase(
         or research_state.get("summary")
         or "No research decision has been condensed yet."
     )
+    pin_note = await _stage_pin_header(toolbox, device, research_state, on_event)
+    if pin_note:
+        research_handoff = f"{research_handoff}\n\n{pin_note}"
     component_context = context_to_markdown(resolve_component_context(
         catalogue=catalogue,
         workbench=workbench,
@@ -711,6 +776,7 @@ async def run_agent_phase(
             project_id=project_id,
             agent_run_id=agent_run_id,
             access_token=access_token,
+            **({"tools": tool_schemas(toolbox.specs())} if llm.native_tools_enabled(provider) else {}),
         ),
         on_event=on_event,
         provider=provider,

@@ -13,6 +13,7 @@ from .core import (
     context_window_for_model,
     context_window_for_provider,
     model_for_provider,
+    native_tools_enabled,
     stream,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "context_window_for_model",
     "context_window_for_provider",
     "model_for_provider",
+    "native_tools_enabled",
     "stream",
 ]

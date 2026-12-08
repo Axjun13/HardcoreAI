@@ -34,7 +34,7 @@ _PERIPHERAL_SNIPPETS: dict[str, dict[str, Any]] = {
     "usart1": {
         "includes": [],
         "globals": "",
-        "setup": "Serial.begin(115200);",
+        "setup": "Serial.begin({baud});",
         "loop": 'Serial.println("tick");\ndelay(1000);',
     },
     "adc1": {
@@ -87,6 +87,15 @@ _PERIPHERAL_SNIPPETS: dict[str, dict[str, Any]] = {
 _NO_ARDUINO_EQUIVALENT = {"rcc", "dma", "nvic"}
 
 
+def arduino_capabilities(board: str) -> dict[str, Any]:
+    """Peripherals the sketch generator handles, and the settings it applies."""
+    device = registry.get(board)
+    ids = ["gpio", "usart1", "adc1", "tim1", "i2c1", "spi1"]
+    out = {pid: {"params": ["BaudRate"] if pid == "usart1" else [], "modes": []} for pid in ids}
+    return {"framework": "arduino", "family": device.family if device else "", "chip_data": False,
+            "pins": False, "peripherals": out}
+
+
 def generate_arduino_files(
     board: str,
     peripherals: list[dict[str, Any]],
@@ -119,7 +128,11 @@ def generate_arduino_files(
         includes.extend(snippet_includes)
         if snippet["globals"]:
             globals_.append(snippet["globals"])
-        setup_lines.append(textwrap.indent(snippet["setup"], "  "))
+        setup = snippet["setup"]
+        if pid == "usart1":
+            from services.hal_params import peripheral_values
+            setup = setup.format(baud=peripheral_values("usart1", "", p.get("params"), 0)["baud"])
+        setup_lines.append(textwrap.indent(setup, "  "))
         loop_lines.append(textwrap.indent(snippet["loop"], "  "))
 
     # Dedupe includes while preserving order (multiple peripherals may want <Wire.h>).

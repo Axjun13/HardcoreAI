@@ -17,6 +17,7 @@ from db.session import db_session
 from schemas import ProjectCreate, ProjectOut, ProjectUpdate
 from services.projects import default_files, default_project_path, get_project_or_404, project_out
 from agent.git_manager import GitManager
+from services.free_tier import FREE_PROJECT_LIMIT, is_premium, record_event
 
 router = APIRouter()
 
@@ -67,10 +68,10 @@ def create_project(payload: ProjectCreate, user_id: str = Depends(get_current_us
             text("SELECT COALESCE(project_limit_unlocked, false) FROM public.user_profiles WHERE user_id = :user_id"),
             {"user_id": user_id},
         ).scalar()
-        if len(project_count) >= 2 and not unlocked:
+        if len(project_count) >= FREE_PROJECT_LIMIT and not (unlocked or is_premium(user_id)):
             raise HTTPException(
                 status_code=403,
-                detail="Project limit reached. Each account can create up to 2 projects. Contact an administrator to unlock additional projects.",
+                detail=f"Project limit reached. Each account can create up to {FREE_PROJECT_LIMIT} projects. Contact an administrator to unlock additional projects.",
             )
 
         is_import = bool(payload.path)
@@ -130,6 +131,7 @@ def create_project(payload: ProjectCreate, user_id: str = Depends(get_current_us
 
         session.commit()
         session.refresh(project)
+        record_event(user_id, "project_created", str(project.id))
         return project_out(project)
 
 _TEXT_EXTS_HINT = {".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp", ".ino": "cpp",

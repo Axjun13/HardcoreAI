@@ -25,6 +25,7 @@ from unittest.mock import patch
 
 import api.routers.research as research_router
 from boards.registry import registry
+from services.board_selection import select_board_for_plan
 
 
 def _fake_project(board_id: str | None, project_id: int = 1) -> SimpleNamespace:
@@ -105,3 +106,47 @@ def test_verify_and_advance_still_reconcile_too():
     advance_source = inspect.getsource(research_router.advance_research_workflow)
     assert "_apply_research_target_board(" in verify_source
     assert "_apply_research_target_board(" in advance_source
+
+
+def test_greeting_cannot_produce_a_board_suggestion():
+    """No target may be inferred until the user supplies hardware needs."""
+    decision = select_board_for_plan(plan="hi", components=[], current_board_id=None)
+
+    assert decision["source"] == "insufficient_context"
+    assert decision["confidence"] == "insufficient"
+    assert decision["selected_board_id"] is None
+
+
+def test_user_named_board_drops_other_controller_cards_and_reaches_the_prompt():
+    state = {
+        "board_selection": {"user_named": "board", "selected_board_id": "disco_f407vg"},
+        "target_board_id": "disco_f407vg",
+    }
+    recs = [
+        {"id": "esp32-devkit-v1", "category": "Microcontroller"},
+        {"id": "stm32-blue-pill", "category": "Microcontroller"},
+        {"id": "adxl355", "category": "Sensor"},
+    ]
+
+    kept = research_router._without_other_controllers(recs, state)
+    context = research_router._research_board_context(SimpleNamespace(board_id="esp32dev"), state)
+
+    assert [item["id"] for item in kept] == ["adxl355"]
+    assert "disco_f407vg" in context and "named by the user" in context
+
+
+def test_user_named_board_outranks_the_header_board_when_applying():
+    source = inspect.getsource(research_router._apply_research_target_board)
+
+    assert source.index("_user_named_board(state)") < source.index("or project.board_id")
+
+
+def test_research_prompt_keeps_the_board_fixed_in_every_stage():
+    from services.research import research_chat_messages
+
+    for stage in ("ideation", "component_selection", "final_review"):
+        system = research_chat_messages(
+            idea="add a display", recommendations=[], stage=stage,
+            board_context="ST STM32F4DISCOVERY (disco_f407vg), named by the user",
+        )[0]["content"]
+        assert "TARGET BOARD: ST STM32F4DISCOVERY" in system, stage

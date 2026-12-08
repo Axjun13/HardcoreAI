@@ -1,0 +1,43 @@
+<script lang="ts">
+  import { FolderClosed, MessageSquare } from "lucide-svelte";
+  import AccountMenu from "./AccountMenu.svelte";
+  import type { RailView } from "../../lib/views";
+
+  export let active: RailView = "workspace";
+  export let userName = "";
+  export let userEmail = "";
+  export let isLightTheme = false;
+  export let onSelect: (view: RailView) => void;
+  export let onProjects: () => void;
+  export let onToggleTheme: () => void;
+  export let onGettingStarted: () => void;
+  export let onAdmin: () => void;
+  export let onSwitchUser: () => void;
+  export let onSignOut: () => void;
+
+  const items: { id: RailView; label: string }[] = [
+    { id: "workspace", label: "Chat & editor" },
+  ];
+</script>
+
+<nav class="hc-rail" aria-label="Primary">
+  <button type="button" class="hc-logo" title="HardcoreAI — chat" onclick={() => onSelect("workspace")}>&gt;_</button>
+  <button type="button" class="hc-rail-btn" aria-label="All projects" onclick={onProjects}>
+    <FolderClosed size={17} /><span class="hc-tip">All projects</span>
+  </button>
+  {#each items as item}
+    <button
+      type="button"
+      class="hc-rail-btn"
+      class:active={active === item.id}
+      aria-label={item.label}
+      aria-current={active === item.id ? "page" : undefined}
+      onclick={() => onSelect(item.id)}
+    >
+      <MessageSquare size={17} />
+      <span class="hc-tip">{item.label}</span>
+    </button>
+  {/each}
+  <div class="hc-rail-spacer"></div>
+  <AccountMenu {userName} {userEmail} {isLightTheme} {onToggleTheme} {onGettingStarted} {onAdmin} {onSwitchUser} {onSignOut} />
+</nav>

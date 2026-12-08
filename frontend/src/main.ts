@@ -1,6 +1,7 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
 import "./App.css";
+import "./styles/hc.css";
 import { initializeAuth } from "./auth";
 
 // Wire up Monaco's web workers for Vite. Without this, monaco-editor can't

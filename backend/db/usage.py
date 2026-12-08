@@ -15,6 +15,17 @@ def record_usage(*, user_id: str | None, project_id: str | None, provider: str, 
         with db_session(user_id) as session:
             session.add(AIUsageRow(user_id=UUID(user_id), project_id=int(project_id) if project_id and str(project_id).isdigit() else None, provider=provider, model=model, request_type=request_type, input_tokens=prompt, output_tokens=completion, total_tokens=int(usage.get("total_tokens") or prompt + completion), created_at=now_utc()))
             session.commit()
+        if request_type == "agent":
+            # ai_usage remains the source of truth for quota calculation; this
+            # event is the lightweight product-funnel measurement requested for
+            # Action/IDE usage.
+            from services.free_tier import record_event
+            record_event(
+                user_id,
+                "action_mode_tokens_used",
+                project_id,
+                {"tokens": int(usage.get("total_tokens") or prompt + completion)},
+            )
     except Exception:
         # Do not fail the user's AI response, but make persistence failures
         # visible in the backend log instead of silently losing usage data.

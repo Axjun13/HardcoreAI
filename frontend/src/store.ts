@@ -1,4 +1,4 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { api } from "./api";
 import type { GraphNode } from "./gitGraph";
 
@@ -161,6 +161,8 @@ export interface PinConfig {
   label: string;
   af: string;
   enabled: boolean;
+  /** Set once the user changes this pin in the pin editor; only edited pins are sent to HAL generation. */
+  edited?: boolean;
 }
 
 export interface RagDocument {
@@ -428,15 +430,6 @@ const getInitialSelectedProbe = () => {
   }
 };
 
-const getInitialToolchainPath = () => {
-  if (!isBrowser) return "/usr/bin/arm-none-eabi-gcc";
-  try {
-    const val = localStorage.getItem("toolchainPath");
-    return val ? JSON.parse(val) : "/usr/bin/arm-none-eabi-gcc";
-  } catch {
-    return "/usr/bin/arm-none-eabi-gcc";
-  }
-};
 
 const getInitialActiveSidebarTab = () => {
   if (!isBrowser) return "explorer";
@@ -501,6 +494,22 @@ const getSavedPins = (projectId: string) => {
   }
 };
 
+export type BuildOutcome = {
+  success: boolean;
+  returncode: number | null;
+  durationS: number | null;
+  firmwarePath: string | null;
+  finishedAt: string;
+  log: string[];
+};
+
+export type FlashOutcome = {
+  flashed: boolean;
+  reason: string | null;
+  returncode: number | null;
+  finishedAt: string;
+};
+
 export const workspaceStore = writable({
   // Project & Files
   activeProjectId: getInitialActiveProjectId(),
@@ -536,6 +545,11 @@ export const workspaceStore = writable({
   buildLogs: [] as string[],
   // Live hardware connection status (polled from the backend)
   deviceStatus: { connected: false, probe: null as string | null, target: null as string | null, detail: "" },
+  // Outcome of the most recent build/flash in this session. Filled from the
+  // real build stream `done` event and flash response; drives the chat
+  // workflow cards. Never synthesised.
+  lastBuild: null as BuildOutcome | null,
+  lastFlash: null as FlashOutcome | null,
 
 
 
@@ -558,9 +572,6 @@ export const workspaceStore = writable({
 
   // Telemetry & Serial
   serialLogs: [] as string[],
-  serialConnected: false,
-  activePort: "COM4 (ST-Link Virtual Port)",
-  baudRate: 115200,
   plotData: [] as PlotDataPoint[],
 
   // AI Panel
@@ -582,7 +593,6 @@ export const workspaceStore = writable({
   selectedBoardInfo: null as BoardMeta | null,
   boardCatalog: [] as BoardMeta[],
   selectedProbe: getInitialSelectedProbe() as "ST-Link V2" | "J-Link" | "CMSIS-DAP" | null,
-  toolchainPath: getInitialToolchainPath(),
 
   // ── NEW FEATURE STATE ──
   // Interactive Pin Configuration
@@ -796,7 +806,11 @@ export const actions = {
           selectedBoard: boardId,
           pins: savedPins || initialPins, // real board pins loaded async below
           // Clear all session-specific state so previous project data doesn't bleed over
-          buildLogs: [],
+          buildLogs: s.activeProjectId === id ? s.buildLogs : [],
+          // Keep this session's build/flash result when the same project is
+          // reloaded (e.g. after changing its board); clear it on a switch.
+          lastBuild: s.activeProjectId === id ? s.lastBuild : null,
+          lastFlash: s.activeProjectId === id ? s.lastFlash : null,
           serialLogs: [],
           isDebugging: false,
           debuggerActive: false,
@@ -1248,6 +1262,18 @@ export const actions = {
     }
 
     if (done) {
+      const finished = done;
+      workspaceStore.update(s => ({
+        ...s,
+        lastBuild: {
+          success: !!finished.success,
+          returncode: typeof finished.returncode === "number" ? finished.returncode : null,
+          durationS: typeof finished.duration_s === "number" ? finished.duration_s : null,
+          firmwarePath: finished.firmware_path ?? null,
+          finishedAt: new Date().toISOString(),
+          log: [...s.buildLogs],
+        },
+      }));
       actions.addBuildLog(
         done.success
           ? `Build successful in ${done.duration_s}s.${done.firmware_path ? " -> " + done.firmware_path : ""}`
@@ -1279,11 +1305,19 @@ export const actions = {
     actions.setFlashing(true);
     actions.addBuildLog("Flashing firmware to target...");
     try {
-      const res = await api.flashProject();
+      const res = await api.flashProject(get(workspaceStore).selectedProbe);
+      workspaceStore.update(s => ({
+        ...s,
+        lastFlash: {
+          flashed: !!res.flashed,
+          reason: res.reason ?? null,
+          returncode: typeof res.returncode === "number" ? res.returncode : null,
+          finishedAt: new Date().toISOString(),
+        },
+      }));
       (res.output || "").split("\n").forEach((line: string) => { if (line.trim()) actions.addBuildLog(line); });
       if (res.flashed) {
         actions.addBuildLog("Flash successful. Target reset.");
-        actions.addSerialLog("[SYSTEM] Board reset. Flashed firmware execution initialized.");
       } else if (res.reason === "no_device") {
         actions.addBuildLog("No device connected — nothing was flashed.");
       } else {
@@ -1349,13 +1383,6 @@ export const actions = {
   },
 
 
-  toggleSerialConnection: () => {
-    workspaceStore.update(s => ({ ...s, serialConnected: !s.serialConnected }));
-  },
-  setBaudRate: (baud: number) => {
-    workspaceStore.update(s => ({ ...s, baudRate: baud }));
-    actions.addSerialLog(`[SYSTEM] Baud rate changed to ${baud} bps.`);
-  },
   addSerialLog: (log: string) => {
     workspaceStore.update(s => ({ ...s, serialLogs: [...s.serialLogs, log] }));
   },
@@ -1429,17 +1456,18 @@ export const actions = {
   setSelectedProbe: (probe: "ST-Link V2" | "J-Link" | "CMSIS-DAP") => {
     workspaceStore.update(s => ({ ...s, selectedProbe: probe }));
   },
-  setToolchainPath: (path: string) => {
-    workspaceStore.update(s => ({ ...s, toolchainPath: path }));
-  },
 
   // ── NEW FEATURE ACTIONS ──
   // Interactive Pin Configuration
+  /** Drop pin-editor changes: rebuild the pin list from the board's metadata. */
+  resetPins: () => {
+    workspaceStore.update(s => ({ ...s, pins: buildPinsFromDevice(s.selectedBoardInfo) }));
+  },
   updatePinConfig: (pinName: string, updates: Partial<PinConfig>) => {
     workspaceStore.update(s => {
       const updatedPins = s.pins.map(p => {
         if (p.pin === pinName) {
-          return { ...p, ...updates };
+          return { ...p, ...updates, edited: true };
         }
         return p;
       });
@@ -1871,18 +1899,6 @@ export const actions = {
         return s;
       });
 
-      // Simulation command interceptor (for UI testing) — kept on the old
-      // non-streaming path so the canned questionnaire demos still work.
-      const simCmd = text.toLowerCase().startsWith("simulate ")
-        ? text.toLowerCase().substring(9).trim()
-        : null;
-      const simResponses: Record<string, any> = {
-        radio: { wiring: { status: "waiting_for_user", question: "Please select the target SPI clock polarity (CPOL):", options: ["CPOL = 0 (Clock active high, idle low)", "CPOL = 1 (Clock active low, idle high)"], inputType: "radio", phase: "spi_setup" } },
-        checkbox: { wiring: { status: "waiting_for_user", question: "Select the GPIO peripherals you want to enable:", options: ["GPIOA (pins PA0-PA15)", "GPIOB (pins PB0-PB15)", "GPIOC (pins PC0-PC15)", "GPIOD (pins PD0-PD15)"], inputType: "checkbox", phase: "gpio_setup" } },
-        select: { wiring: { status: "waiting_for_user", question: "Choose a prescaler value for the timer clock division:", options: ["Prescaler = 1", "Prescaler = 2", "Prescaler = 4", "Prescaler = 8", "Prescaler = 16"], inputType: "select", phase: "timer_setup" } },
-        approval: { wiring: { status: "waiting_for_approval", question: "Do you approve this configuration plan?", final: "1. Enable RCC clock for GPIOA.\n2. Configure PA5 mode register (MODER) as output.\n3. Configure speed register (OSPEEDR) as Medium speed.\n4. Initialize state register (ODR) as low.", phase: "approval_phase" } },
-      };
-
       // Maps a final response/done payload onto the user-facing fields of an AI message.
       const finalizeFields = (status: string, finalText: string, question: string, options?: string[], phase?: string) => {
         let aiText = (finalText || "").trim() || "I successfully completed your request.";
@@ -1896,23 +1912,6 @@ export const actions = {
         }
         return { text: aiText, status: status || "completed", plan, options, phase, inputType };
       };
-
-      if (simCmd && simResponses[simCmd]) {
-        // Old canned demo path.
-        const response = simResponses[simCmd];
-        const r = response.wiring;
-        const f = finalizeFields(r.status, r.final, r.question, r.options, r.phase);
-        workspaceStore.update(s => {
-          const newMsg: ChatMessage = {
-            id: Math.random().toString(), sender: "ai", timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            ...f, inputType: r.inputType || "buttons", submitted: false,
-          };
-          const updatedMsgs = [...s.aiMessages, newMsg];
-          if (projectId) api.saveConversationHistory(projectId, updatedMsgs).catch(console.error);
-          return { ...s, aiMessages: updatedMsgs, aiWaiting: false };
-        });
-        return;
-      }
 
       // --- Real agent run over SSE ---
       // Insert a live placeholder AI message that we mutate as events arrive.
@@ -2036,6 +2035,12 @@ export const actions = {
             });
             break;
           case "error":
+            if (
+              typeof ev.message === "string" &&
+              ev.message.includes("Daily Free Action Mode token limit reached")
+            ) {
+              window.dispatchEvent(new CustomEvent("hardcoreai:action-limit"));
+            }
             patchAiMsg(m => {
               (m.steps as AgentStep[]).push({ kind: "error", text: ev.message });
               if (ev.fatal) {
@@ -2363,7 +2368,7 @@ export const actions = {
     }));
 
     try {
-      const snapshot = await api.startDebug(pid, board);
+      const snapshot = await api.startDebug(pid, board, get(workspaceStore).selectedProbe);
       actions.handleDebugEvent({ type: "stopped", snapshot });
       
       // Open stream
@@ -2571,7 +2576,6 @@ if (typeof window !== "undefined") {
       // Note: do NOT persist `selectedBoard` globally — board selection is
       // project-scoped only. Persist probe and other UI settings instead.
       localStorage.setItem("selectedProbe", JSON.stringify(s.selectedProbe));
-      localStorage.setItem("toolchainPath", JSON.stringify(s.toolchainPath));
       localStorage.setItem("activeSidebarTab", JSON.stringify(s.activeSidebarTab));
       localStorage.setItem("activeBottomTab", JSON.stringify(s.activeBottomTab));
       localStorage.setItem("terminalOpen", JSON.stringify(s.terminalOpen));

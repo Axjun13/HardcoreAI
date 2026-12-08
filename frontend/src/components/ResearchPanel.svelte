@@ -44,6 +44,7 @@
   let phase3Activity: any = null;
   let phase3ActivityLog: any[] = [];
   let phase3Elapsed = 0;
+  let willingnessSaving = false;
 
   const phase3Clock = window.setInterval(() => {
     if (loading && stage === "verification") phase3Elapsed += 1;
@@ -83,6 +84,7 @@
           ? state?.final_markdown
           : "";
   $: todos = state?.todos || [];
+  $: promptEfficiency = state?.prompt_efficiency || { used_prompts: 0, allowance: 8, percent: 0 };
   $: activePhase3Todo = todos.find(
     (todo: any) => todo.status === "in_progress",
   );
@@ -146,6 +148,15 @@
           '"': "&quot;",
           "'": "&#039;",
         })[char] || char,
+    );
+  }
+
+  function hasBoardSuggestion(candidate: any) {
+    const decision = candidate?.board_selection || {};
+    return Boolean(
+      candidate?.target_board_id &&
+        ["explicit", "requirements"].includes(decision.source) &&
+        ["medium", "high"].includes(decision.confidence),
     );
   }
 
@@ -386,7 +397,14 @@
         provider,
         activeContextId || undefined,
         (event: any) => {
-          if (event.type === "status") {
+          if (event.type === "prompt_usage") {
+            // This state is emitted by the backend immediately after it
+            // accepts/counts a prompt; it is not UI-derived progress.
+            state = event.state;
+            if (event.checkpoint_reached) {
+              notice = "Research prompt checkpoint reached.";
+            }
+          } else if (event.type === "status") {
             thinkingLabel = event.text || thinkingLabel;
           } else if (event.type === "delta") {
             thinkingLabel = "";
@@ -395,7 +413,7 @@
           } else if (event.type === "done") {
             state = event.state;
             // Show suggestion banner only when a real research run produced it
-            if (event.state?.target_board_id) {
+            if (hasBoardSuggestion(event.state)) {
               suggestionVisible = true;
               revealedSuggestion = false; // do not auto-reveal
             }
@@ -431,6 +449,21 @@
           : "The research agent could not respond.";
     } finally {
       loading = false;
+    }
+  }
+
+  async function answerResearchWillingness(willingToPay: boolean) {
+    if (!projectId || willingnessSaving) return;
+    willingnessSaving = true;
+    notice = "";
+    try {
+      const result = await api.saveResearchWillingnessResponse(projectId, willingToPay);
+      state = result.state;
+      notice = "Thanks — your answer was saved. Continue confirming your idea and Research will resume normally.";
+    } catch (error) {
+      notice = error instanceof Error ? error.message : "Could not save your answer.";
+    } finally {
+      willingnessSaving = false;
     }
   }
 
@@ -528,7 +561,9 @@
             }
           },
         );
-        if (state?.stage !== "final_review") {
+        if (
+          state?.stage !== "final_review"
+        ) {
           throw new Error(
             "Phase 3 ended before the final-review artifacts were saved. You can resume it safely.",
           );
@@ -658,6 +693,10 @@
         </div>
       {/each}
     </div>
+    <section class="prompt-efficiency" aria-label="Prompt Efficiency">
+      <div><span>Prompt Efficiency</span><strong>{promptEfficiency.percent}%</strong></div>
+      <progress max="100" value={promptEfficiency.percent}></progress>
+    </section>
   </aside>
 
   <main class="research-chat">
@@ -722,6 +761,18 @@
         )} of 5
       </div>
     </header>
+    {#if state?.free_research_checkpoint_pending}
+      <div class="free-research-backdrop" role="presentation">
+        <div class="free-research-modal" role="dialog" aria-modal="true" aria-labelledby="free-research-title">
+          <p class="free-research-eyebrow">FREE PLAN</p>
+          <h2 id="free-research-title">Would you pay for this software?</h2>
+          <button class="free-research-cta" onclick={() => answerResearchWillingness(true)} disabled={willingnessSaving}>
+            YES
+          </button>
+          <button class="free-research-cta secondary" onclick={() => answerResearchWillingness(false)} disabled={willingnessSaving}>NO</button>
+        </div>
+      </div>
+    {/if}
 
     {#if (stage === "ideation" || stage === "idea_confirmation") && state?.idea_understanding}
       <section class="understanding-card persistent-understanding" aria-label="Idea understanding progress">
@@ -986,7 +1037,7 @@
         </section>
       {/if}
 
-      {#if state?.target_board_id && suggestionVisible}
+      {#if hasBoardSuggestion(state) && suggestionVisible}
         <article class="message assistant-suggestion arriving" aria-live="polite">
           <div class="avatar">AI</div>
           <div class="suggestion-bubble">
@@ -1069,6 +1120,10 @@
 </div>
 
 <style>
+  .free-research-backdrop{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:rgba(3,4,10,.76);backdrop-filter:blur(4px)}
+  .free-research-modal{width:min(500px,100%);padding:32px;border:1px solid rgba(139,92,246,.55);border-radius:15px;background:var(--bg-secondary,#11111a);box-shadow:0 25px 80px #000b;color:var(--text-active,#fff)}
+  .free-research-eyebrow{margin:0 0 7px;color:var(--accent-violet-hover,#a78bfa);font-size:11px;font-weight:800;letter-spacing:.12em}.free-research-modal h2{margin:0 0 10px}.free-research-cta{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:16px;padding:15px;border:0;border-radius:8px;background:linear-gradient(90deg,#7c3aed,#5b2dd8);color:#fff;font-size:16px;font-weight:800;cursor:pointer}.free-research-cta.secondary{background:#292438}.free-research-cta:disabled{opacity:.65;cursor:default}
+  .prompt-efficiency{margin-top:14px;padding:10px;border:1px solid var(--border-color);border-radius:9px;color:var(--text-muted);font-size:11px}.prompt-efficiency div{display:flex;justify-content:space-between;margin-bottom:6px}.prompt-efficiency strong{color:var(--text-primary)}.prompt-efficiency progress{width:100%;height:6px;accent-color:var(--accent-violet)}
   .board-suggestion {
     display: flex;
     align-items: center;
@@ -1265,6 +1320,7 @@
     color: var(--text-muted);
   }
   .research-chat {
+    position: relative;
     min-width: 0;
     min-height: 0;
     display: flex;

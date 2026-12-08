@@ -11,6 +11,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlmodel import select
 
 from agent.git_manager import GitManager
@@ -153,9 +154,17 @@ async def build_stream(project_id: str, user_id: str = Depends(get_current_user_
     )
 
 
+class FlashRequest(BaseModel):
+    probe: str | None = None  # "ST-Link V2" | "J-Link" | "CMSIS-DAP" (STM32 only)
+
+
 @router.post("/api/projects/{project_id}/flash")
-def flash(project_id: str, user_id: str = Depends(get_current_user_id)) -> FlashResult:
+def flash(
+    project_id: str,
+    payload: FlashRequest | None = None,
+    user_id: str = Depends(get_current_user_id),
+) -> FlashResult:
     """Sync, then flash via PlatformIO upload — gated on a detected device."""
     _sync_workspace(project_id, user_id)
     with db_session(user_id) as session:
-        return hardware.flash_project(project_id, session=session)
+        return hardware.flash_project(project_id, session=session, probe=payload.probe if payload else None)

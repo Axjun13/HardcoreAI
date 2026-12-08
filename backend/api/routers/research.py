@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlmodel import select
 
 import llm
@@ -47,6 +49,7 @@ from services.research import (
     render_final_markdown,
     save_research_state,
     selected_target_board_id,
+    _CONTROLLER_BOARD_IDS,
     selected_component_ids,
     summarize_with_deepseek_or_fallback,
     stream_research_response,
@@ -65,8 +68,110 @@ from services.integration_verification import (
 )
 from services.workbench import read_workbench
 from boards.registry import registry
+from services.free_tier import (
+    FREE_RESEARCH_CHECKPOINT_PERCENT,
+    FREE_RESEARCH_PROMPT_ALLOWANCE,
+    is_premium,
+    record_event,
+)
 
 router = APIRouter(prefix="/api/projects/{project_id}/research", tags=["Research"])
+
+# Component discovery improves recommendations, but external LLM/web calls must
+# not prevent a user from progressing through Research.
+COMPONENT_DISCOVERY_TIMEOUT_SECONDS = 25
+_RESEARCH_PROMPT_LOCKS: dict[str, threading.Lock] = {}
+_RESEARCH_PROMPT_LOCKS_GUARD = threading.Lock()
+
+
+def _research_prompt_lock(project_id: str) -> threading.Lock:
+    with _RESEARCH_PROMPT_LOCKS_GUARD:
+        return _RESEARCH_PROMPT_LOCKS.setdefault(project_id, threading.Lock())
+
+
+def _clear_checkpoint_for_premium(state: dict[str, Any], user_id: str, project_id: str) -> None:
+    """Immediately release a persisted Free checkpoint after an admin unlock."""
+    if is_premium(user_id) and state.get("free_research_checkpoint_pending"):
+        state["free_research_checkpoint_pending"] = False
+        save_research_state(project_id, state)
+        record_event(user_id, "free_research_checkpoint_bypassed_premium", project_id)
+
+
+def _rebind_context(state: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Return the copy of ``context`` that actually lives in ``state``.
+
+    ``_begin_research_prompt`` replaces ``state`` with the freshly persisted
+    copy, so a context resolved before it is a detached object; writing the
+    new messages to it would never be saved (only the first exchange of a
+    brand-new context survived).
+    """
+    bound = _context_or_none(state, context.get("id"))
+    if bound is None:
+        state.setdefault("contexts", []).append(context)
+        return context
+    return bound
+
+
+def _begin_research_prompt(state: dict[str, Any], user_id: str, project_id: str) -> bool:
+    """Atomically persist the Free prompt checkpoint before invoking a model.
+
+    The saved pending flag is the backend authority: a refresh, another tab,
+    or a hand-crafted request cannot obtain another Research prompt while the
+    willingness answer is outstanding.  The prompt that reaches 25% is still
+    allowed to finish; only subsequent prompts are paused.
+    """
+    # State lives in the project workspace, so serialize requests for this
+    # process before the read/increment/save sequence. The persisted pending
+    # flag then protects reloads and later requests across all clients.
+    with _research_prompt_lock(project_id):
+        # Reload after acquiring the lock: separately-loaded request state
+        # must not overwrite a checkpoint another tab just persisted.
+        request_state = dict(state)
+        persisted = load_research_state(project_id)
+        known_context_ids = {item.get("id") for item in persisted.get("contexts") or []}
+        for context in request_state.get("contexts") or []:
+            if context.get("id") not in known_context_ids:
+                persisted.setdefault("contexts", []).append(context)
+        if request_state.get("active_context_id") in {
+            item.get("id") for item in persisted.get("contexts") or []
+        }:
+            persisted["active_context_id"] = request_state["active_context_id"]
+        state.clear()
+        state.update(persisted)
+        _clear_checkpoint_for_premium(state, user_id, project_id)
+        if is_premium(user_id):
+            return False
+        if state.get("free_research_checkpoint_pending"):
+            raise HTTPException(
+                status_code=403,
+                detail="Research is paused. Answer ‘Would you pay for this software?’ to continue.",
+            )
+        if state.get("free_research_checkpoint_completed"):
+            return False
+        count = int(state.get("research_prompt_count") or 0) + 1
+        state["research_prompt_count"] = count
+        reached = count * 100 >= FREE_RESEARCH_CHECKPOINT_PERCENT * FREE_RESEARCH_PROMPT_ALLOWANCE
+        if reached:
+            state["free_research_checkpoint_pending"] = True
+            state["free_research_checkpoint_reached_at"] = datetime.now(timezone.utc).isoformat()
+        save_research_state(project_id, state)
+        if reached:
+            with db_session() as session:
+                session.execute(text("""INSERT INTO public.user_profiles
+                    (user_id, willingness_prompted_at, updated_at)
+                    VALUES (:id, now(), now())
+                    ON CONFLICT (user_id) DO UPDATE SET
+                      willingness_prompted_at=COALESCE(user_profiles.willingness_prompted_at, now()),
+                      updated_at=now()"""), {"id": user_id})
+                session.commit()
+            record_event(user_id, "willingness_prompt_shown", project_id,
+                         {"funnel": "free_research_checkpoint"})
+            record_event(user_id, "free_research_checkpoint_reached", project_id, {
+                "prompt_count": count,
+                "allowance": FREE_RESEARCH_PROMPT_ALLOWANCE,
+                "percent": FREE_RESEARCH_CHECKPOINT_PERCENT,
+            })
+        return reached
 
 
 class IdeateRequest(BaseModel):
@@ -95,10 +200,48 @@ class AdvanceRequest(BaseModel):
     expected_stage: str | None = None
 
 
-def _research_board_context(project) -> str:
-    """Describe the project-configured target without starting a second board flow."""
+class WillingnessRequest(BaseModel):
+    willing_to_pay: bool
+
+
+def _user_named_board(state: dict[str, Any]) -> str | None:
+    """The board the user named in their own Research messages, if any."""
+    decision = state.get("board_selection") or {}
+    if decision.get("user_named") in {"board", "mcu"}:
+        return decision.get("selected_board_id")
+    return None
+
+
+def _research_board_context(project, state: dict[str, Any] | None = None) -> str:
+    """Describe the target board the Research model must design around."""
+    named = _user_named_board(state or {})
+    device = registry.get(named) if named else None
+    if device:
+        return f"{device.label} ({device.id}), named by the user"
     device = registry.get(project.board_id) if project.board_id else None
-    return f"{device.label} ({device.id})" if device else "No target board has been selected yet."
+    return f"{device.label} ({device.id}), configured on the project" if device else ""
+
+
+def _without_other_controllers(recommendations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Drop controller boards the user did not name from the parts list."""
+    named = _user_named_board(state)
+    if not named:
+        return recommendations
+    kept = []
+    for item in recommendations:
+        component_id = str(item.get("id") or "")
+        category = str(item.get("category") or "").casefold()
+        visual_type = str(item.get("visual_type") or "").casefold()
+        is_controller = (
+            component_id in _CONTROLLER_BOARD_IDS
+            or "microcontroller" in category
+            or "development board" in category
+            or visual_type == "board"
+        )
+        if is_controller and _CONTROLLER_BOARD_IDS.get(component_id, component_id) != named:
+            continue
+        kept.append(item)
+    return kept
 
 
 def _load_state_with_project_board(project_id: str, project) -> dict[str, Any]:
@@ -115,26 +258,29 @@ def _load_state_with_project_board(project_id: str, project) -> dict[str, Any]:
             "source": "project_configuration",
         }
         save_research_state(project_id, state)
-    elif (
-        state["board_selection"].get("source") == "requirements"
-        and state["board_selection"].get("confidence") == "low"
+    elif not (
+        state["board_selection"].get("source") in {"explicit", "requirements"}
+        and state["board_selection"].get("confidence") in {"medium", "high"}
     ):
-        # Clear stale suggestions created by older versions which exposed the
-        # top weak heuristic match as though it were a recommendation.
+        # A greeting or other insufficient brief must not retain a board that
+        # was ranked for an earlier message. Board choices are advisory only
+        # once concrete requirements make the result meaningful.
         state["target_board_id"] = None
         state["target_board_label"] = None
         save_research_state(project_id, state)
     return state
 
 
-def _update_advisory_board_decision(state: dict[str, Any], project, plan: str) -> None:
+def _update_advisory_board_decision(state: dict[str, Any], project, plan: str, latest: str = "") -> None:
     """Refresh the visible recommendation without changing project files."""
-    from services.board_selection import select_board_for_plan
+    from services.board_selection import select_board_for_plan, user_research_text
 
     decision = select_board_for_plan(
         plan=plan,
         components=state.get("selected_components") or [],
         current_board_id=project.board_id,
+        user_text=user_research_text(state, latest),
+        requirements_override=state.get("board_requirements"),
     )
     state["board_selection"] = decision
     # A generic capability such as Wi-Fi can match hundreds of boards.  Do
@@ -174,19 +320,22 @@ def _apply_research_target_board(
     Ranked recommendations remain advisory; this helper must never turn a
     sensor/component selection into an implicit project-board change.
     """
-    from services.board_selection import select_board_for_plan
+    from services.board_selection import select_board_for_plan, user_research_text
 
     decision = select_board_for_plan(
         plan=research_goal_text(state),
         components=selected,
         current_board_id=project.board_id,
+        user_text=user_research_text(state),
+        requirements_override=state.get("board_requirements"),
     )
     state["board_selection"] = decision
-    # A board chosen in the header or accepted from a suggestion is an
-    # explicit project decision and must never be overwritten by a weak
-    # heuristic.  Only a well-supported ranking may fill an empty target.
+    # A controller part the user selected wins, then a board the user named
+    # in their own messages, then the board chosen in the header.  A ranked
+    # guess only fills an empty target, and only when well supported.
     board_id = (
         selected_target_board_id(selected)
+        or _user_named_board(state)
         or project.board_id
         or (
             decision.get("selected_board_id")
@@ -319,6 +468,7 @@ def get_research_state(project_id: str, user_id: str = Depends(get_current_user_
         # be advisory and only surfaced when explicitly produced by a research
         # run or when the user has accepted them.
         state = load_research_state(project_id)
+        _clear_checkpoint_for_premium(state, user_id, project_id)
         # Ensure callers can still see the project configuration metadata.
         state.setdefault("board_selection", {})
 
@@ -327,11 +477,60 @@ def get_research_state(project_id: str, user_id: str = Depends(get_current_user_
         **state["board_selection"],
         "selected_board_id": project.board_id,
         "source": "project_configuration",}
-        out = normalize_research_state(state)
         # Hide advisory `target_board_id` when it's only the project default.
+        out = normalize_research_state(state)
         if out.get("board_selection", {}).get("source") == "project_configuration":
             out["target_board_id"] = None
-        return out
+    if out.get("ideas"):
+        record_event(user_id, "research_started", project_id)
+    return out
+
+
+@router.post("/willingness-response")
+def save_research_willingness_response(
+    project_id: str,
+    payload: WillingnessRequest,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Record the single conversion answer and release this project's prompt gate."""
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+        session.execute(text("""INSERT INTO public.user_profiles
+            (user_id, willing_to_pay, willingness_prompted_at, willingness_answered_at, updated_at)
+            VALUES (:id, :answer, now(), now(), now())
+            ON CONFLICT (user_id) DO UPDATE SET willing_to_pay=EXCLUDED.willing_to_pay,
+              willingness_answered_at=now(), updated_at=now()"""),
+            {"id": user_id, "answer": payload.willing_to_pay})
+        session.commit()
+    state = load_research_state(project_id)
+    _clear_checkpoint_for_premium(state, user_id, project_id)
+    if not is_premium(user_id):
+        state["free_research_checkpoint_pending"] = False
+        state["free_research_checkpoint_completed"] = True
+        state["free_research_willingness"] = {
+            "answer": payload.willing_to_pay,
+            "answered_at": datetime.now(timezone.utc).isoformat(),
+        }
+        save_research_state(project_id, state)
+    record_event(user_id, "willingness_yes" if payload.willing_to_pay else "willingness_no", project_id,
+                 {"funnel": "free_research_checkpoint"})
+    return {"saved": True, "state": normalize_research_state(state)}
+
+
+@router.post("/continue-to-action")
+def continue_to_action_mode(project_id: str, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
+    """Explicit handoff retained for compatible clients after final review."""
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    state = load_research_state(project_id)
+    if state.get("stage") not in {"final_review", "act"}:
+        raise HTTPException(status_code=409, detail="Complete Research before entering Action Mode.")
+    state["stage"] = "act"
+    state["action_mode_started_at"] = datetime.now(timezone.utc).isoformat()
+    save_research_state(project_id, state)
+    record_event(user_id, "continue_to_ide_clicked", project_id)
+    record_event(user_id, "action_mode_started", project_id)
+    return {"state": normalize_research_state(state), "act_mode": True}
 
 
 @router.post("/contexts")
@@ -407,6 +606,8 @@ async def ideate(project_id: str, payload: IdeateRequest, user_id: str = Depends
         context = new_research_context(title=payload.idea[:48])
         state.setdefault("contexts", []).append(context)
     state["active_context_id"] = context["id"]
+    checkpoint_reached = _begin_research_prompt(state, user_id, project_id)
+    context = _rebind_context(state, context)
 
     prior_messages = list(context.get("messages") or [])
     combined_goal = research_goal_text(state, payload.idea)
@@ -426,26 +627,18 @@ async def ideate(project_id: str, payload: IdeateRequest, user_id: str = Depends
     )
     # Compute an advisory suggestion. Applying it is an explicit UI action.
     try:
-        from services.board_selection import select_board_for_plan
-
-        decision = select_board_for_plan(plan=combined_goal, components=state.get("selected_components") or [], current_board_id=project.board_id)
-        state["board_selection"] = decision
-        state["target_board_id"] = (
-            decision.get("selected_board_id")
-            if decision.get("source") in {"explicit", "requirements"}
-            and decision.get("confidence") in {"medium", "high"}
-            else None
-        )
+        _update_advisory_board_decision(state, project, combined_goal, payload.idea)
     except Exception:
         # Non-fatal: research continues even if board suggestion fails.
         pass
+    recommendations = _without_other_controllers(recommendations, state)
     summary = await summarize_with_deepseek_or_fallback(
         idea=payload.idea,
         recommendations=recommendations,
         provider=payload.provider or "deepseek",
         history=prior_messages,
         stage=state.get("stage", "ideation"),
-        board_context=_research_board_context(project),
+        board_context=_research_board_context(project, state),
     )
     state.setdefault("ideas", []).append(payload.idea)
     state["summary"] = summary
@@ -460,7 +653,10 @@ async def ideate(project_id: str, payload: IdeateRequest, user_id: str = Depends
     context["updated_at"] = datetime.now(timezone.utc).isoformat()
     _update_advisory_board_decision(state, project, research_goal_text(state))
     path = save_research_state(project_id, state)
-    return {"state": normalize_research_state(state), "context": context, "path": str(path)}
+    return {
+        "state": normalize_research_state(state), "context": context, "path": str(path),
+        "free_research_checkpoint": checkpoint_reached,
+    }
 
 
 def _research_sse(event: dict[str, Any]) -> str:
@@ -486,26 +682,30 @@ async def ideate_stream(
         context = new_research_context(title=payload.idea[:48])
         state.setdefault("contexts", []).append(context)
     state["active_context_id"] = context["id"]
+    checkpoint_reached = _begin_research_prompt(state, user_id, project_id)
+    context = _rebind_context(state, context)
 
     prior_messages = list(context.get("messages") or [])
     combined_goal = research_goal_text(state, payload.idea)
     recommendations = recommend_components(catalogue=catalogue, goal=combined_goal)
-    # Suggest a target board early, but never mutate the project from chat.
+    # Suggest a target board only after concrete requirements are present;
+    # never mutate the project from chat.
     try:
-        from services.board_selection import select_board_for_plan
-        decision = select_board_for_plan(plan=combined_goal, components=state.get("selected_components") or [], current_board_id=project.board_id)
-        state["board_selection"] = decision
-        state["target_board_id"] = (
-            decision.get("selected_board_id")
-            if decision.get("source") in {"explicit", "requirements"}
-            and decision.get("confidence") in {"medium", "high"}
-            else None
-        )
+        _update_advisory_board_decision(state, project, combined_goal, payload.idea)
     except Exception:
         pass
+    recommendations = _without_other_controllers(recommendations, state)
     stage = state.get("stage", "ideation")
 
     async def events():
+        # Publish the server-authoritative count before model work begins.
+        # This makes the meter advance as soon as the prompt is accepted,
+        # rather than waiting for an arbitrary-length streamed response.
+        yield _research_sse({
+            "type": "prompt_usage",
+            "state": normalize_research_state(state),
+            "checkpoint_reached": checkpoint_reached,
+        })
         status = (
             "Exploring your idea"
             if stage == "ideation"
@@ -527,6 +727,12 @@ async def ideate_stream(
             state["idea_understanding"] = evaluation
             context["idea_understanding"] = evaluation
             yield _research_sse({"type": "understanding", "understanding": evaluation})
+            if evaluation.get("degraded"):
+                reason = evaluation.get("error") or "the model returned an unreadable assessment"
+                yield _research_sse({
+                    "type": "degraded",
+                    "message": f"Couldn't assess your idea with the model ({reason}). The understanding score is an estimate.",
+                })
             if evaluation["status"] == "READY":
                 summary = (
                     "I think I have enough to understand your idea.\n\n"
@@ -552,11 +758,11 @@ async def ideate_stream(
             )
             with db_session(user_id) as discovery_session:
                 refreshed_catalogue = catalogue_index(discovery_session)
-            current_recommendations = recommend_components(
+            current_recommendations = _without_other_controllers(recommend_components(
                 catalogue=refreshed_catalogue,
                 goal=combined_goal,
                 preferred_ids=preferred_ids,
-            )
+            ), state)
         chunks: list[str] = []
         degraded = False
         try:
@@ -567,14 +773,15 @@ async def ideate_stream(
                 history=prior_messages,
                 stage=stage,
                 review_context=state.get("final_markdown", ""),
-                board_context=_research_board_context(project),
+                board_context=_research_board_context(project, state),
             ):
                 chunks.append(chunk)
                 yield _research_sse({"type": "delta", "text": chunk})
-        except Exception:
+        except Exception as exc:
             if chunks:
                 yield _research_sse({"type": "error", "message": "The model connection was interrupted mid-response. Please retry."})
                 return
+            reason = " ".join(str(exc).split())[:300] or type(exc).__name__
             degraded = True
             fallback = research_fallback_response(
                 idea=payload.idea,
@@ -585,7 +792,7 @@ async def ideate_stream(
             chunks.append(fallback)
             yield _research_sse({
                 "type": "degraded",
-                "message": f"{payload.provider or 'The selected provider'} is temporarily unavailable. Showing a local continuity response.",
+                "message": f"The research model is unavailable ({reason}). The reply below is a generic fallback, not a model answer.",
             })
             yield _research_sse({"type": "delta", "text": fallback})
 
@@ -617,6 +824,7 @@ async def ideate_stream(
             "context": context,
             "path": str(path),
             "degraded": degraded,
+            "free_research_checkpoint": checkpoint_reached,
         }
         yield _research_sse(done_event)
 
@@ -927,8 +1135,18 @@ async def stream_phase3_verification(
         yield _research_sse({"type": "activity", "activity": state["verification_activity"], "state": normalize_research_state(state)})
         assignments = design_pin_assignments(board.model_dump(), verifications)
         state["pin_assignments"] = assignments
+        from services.pin_design import check_design
+
+        design_issues = check_design(board.model_dump(), verifications, assignments)
+        state["design_issues"] = design_issues
+        errors = sum(1 for item in design_issues if item["severity"] == "error")
+        warnings = sum(1 for item in design_issues if item["severity"] == "warning")
         unresolved = sum(1 for item in assignments if item.get("status") != "resolved")
-        set_todo_status(state, "design:pin-map", "completed" if unresolved == 0 else "warning", f"{len(assignments)} assignments; {unresolved} unresolved")
+        set_todo_status(
+            state, "design:pin-map",
+            "completed" if unresolved == 0 and errors == 0 else "warning",
+            f"{len(assignments)} assignments; {unresolved} not fully verified; {errors} design errors; {warnings} warnings",
+        )
 
         state["verification_activity"] = {
             "status": "running",
@@ -981,6 +1199,13 @@ async def stream_phase3_verification(
                 "verification.md": state["verification_markdown"],
                 "pin-diagram.md": state["pin_diagram_markdown"],
                 "connection-diagram.md": state["connection_diagram_markdown"],
+                # A concise, stable handoff artifact for tooling that expects
+                # one physical pin/connection document rather than two views.
+                "pinconnection.md": "# Pin & Connection Map\n\n"
+                    + state["pin_diagram_markdown"].strip()
+                    + "\n\n"
+                    + state["connection_diagram_markdown"].strip()
+                    + "\n",
                 "configuration.md": state["configuration_markdown"],
                 "final-review.md": state["final_markdown"],
             }.items():
@@ -1010,7 +1235,7 @@ async def stream_phase3_verification(
         done_event = {
             "type": "done",
             "state": normalize_research_state(state),
-            "artifacts": ["components.md", "verification.md", "pin-diagram.md", "connection-diagram.md", "configuration.md", "pin-config.json", "final-review.md"],
+            "artifacts": ["components.md", "verification.md", "pin-diagram.md", "connection-diagram.md", "pinconnection.md", "configuration.md", "pin-config.json", "final-review.md"],
         }
         try:
             done_event["applied_board_id"] = board.id
@@ -1074,11 +1299,30 @@ async def advance_research_workflow(
     manifest_context: dict[str, Any] | None = None
     goal = research_goal_text(state)
     if stage == "ideation" and action == "confirm" and goal.strip():
-        discovered_ids = await _discover_research_components(
-            state=state,
-            goal=goal,
-            provider=payload.provider,
+        # One model call turns the confirmed idea into board requirement
+        # fields; rule-based requirements still apply if it fails.
+        from services.board_profiles import extract_requirements_with_model
+        from services.board_selection import user_research_text
+
+        state["board_requirements"] = await extract_requirements_with_model(
+            user_research_text(state), payload.provider,
         )
+        try:
+            discovered_ids = await asyncio.wait_for(
+                _discover_research_components(
+                    state=state,
+                    goal=goal,
+                    provider=payload.provider,
+                ),
+                timeout=COMPONENT_DISCOVERY_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            # The local catalogue is sufficient for recommend_components().
+            state["component_discovery"] = {
+                "status": "degraded",
+                "message": "Optional component discovery timed out; using the local catalogue.",
+                "searched_at": datetime.now(timezone.utc).isoformat(),
+            }
 
     revised_plan: str | None = None
     if action == "revise":
@@ -1122,11 +1366,16 @@ async def advance_research_workflow(
             _upsert_markdown(session, project, "final-review.md", state["final_markdown"])
             artifacts.extend(["plan.md", "final-review.md"])
         elif stage == "ideation":
-            recommendations = recommend_components(
+            # Re-rank the board now that the extracted requirements are known.
+            try:
+                _update_advisory_board_decision(state, project, goal)
+            except Exception:
+                pass
+            recommendations = _without_other_controllers(recommend_components(
                 catalogue=catalogue,
                 goal=goal,
                 preferred_ids=discovered_ids,
-            )
+            ), state)
             state["recommendations"] = recommendations
             active = _context_or_none(state, state.get("active_context_id"))
             if active is not None:

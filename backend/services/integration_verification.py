@@ -456,52 +456,10 @@ def _arduino_gpio_pool(board: dict[str, Any]) -> list[str]:
 
 
 def design_pin_assignments(board: dict[str, Any], verifications: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    candidates, mapping_source, mapping_note = _board_signal_candidates(board)
-    assignments: list[dict[str, Any]] = []
-    gpio_pool = [
-        str(pin.get("name")) for pin in board.get("pin_metadata") or []
-        if str(pin.get("type") or "").casefold() not in {"power", "reset", "boot"}
-    ] or _arduino_gpio_pool(board)
-    used_gpio: set[str] = set()
-    signal_aliases = {
-        "SDA": "I2C_SDA", "SCL": "I2C_SCL", "MOSI": "SPI_MOSI", "MISO": "SPI_MISO",
-        "SCK": "SPI_SCK", "CLK": "SPI_SCK", "TX": "UART_TX", "RX": "UART_RX",
-    }
-    for verification in verifications:
-        for pin in verification.get("pins") or []:
-            name = str(pin.get("label") or pin.get("name") or "").upper()
-            role = str(pin.get("role") or "").upper()
-            tokens = set(re.findall(r"[A-Z0-9+.-]+", f"{name} {role}"))
-            if tokens & POWER_NAMES:
-                board_pin, signal, status, source = "3V3", "POWER", "resolved", "power_rail"
-            elif tokens & GROUND_NAMES:
-                board_pin, signal, status, source = "GND", "GROUND", "resolved", "power_rail"
-            else:
-                signal = next((mapped for alias, mapped in signal_aliases.items() if alias in tokens), "GPIO")
-                board_pin = candidates.get(signal, "")
-                if not board_pin:
-                    board_pin = next((item for item in gpio_pool if item not in used_gpio), "UNRESOLVED")
-                    if board_pin != "UNRESOLVED":
-                        used_gpio.add(board_pin)
-                source = mapping_source
-                if board_pin == "UNRESOLVED":
-                    status = "unresolved"
-                elif mapping_source in {"verified_signal_metadata", "curated_board_map"}:
-                    status = "resolved"
-                else:
-                    status = "provisional"
-            assignments.append({
-                "component_id": verification.get("component_id"),
-                "component": verification.get("name"),
-                "component_pin": pin.get("label") or pin.get("name"),
-                "board_pin": board_pin,
-                "signal": signal,
-                "protocol": next((item for item in verification.get("protocols") or [] if item.upper() in signal), signal),
-                "status": status,
-                "source": source,
-                "note": mapping_note if status == "provisional" else "",
-            })
-    return assignments
+    """Assign part pins to board pins; see services/pin_design.py."""
+    from services.pin_design import design_pin_assignments as design
+
+    return design(board, verifications)
 
 
 def render_pin_diagram(board: dict[str, Any], assignments: list[dict[str, Any]]) -> str:
@@ -562,6 +520,13 @@ def render_phase3_verification(project_name: str, board: dict[str, Any], verific
             f"- Operating voltage: {item.get('operating_voltage') or 'Unresolved'}\n"
             f"- Warnings:\n{warnings}"
         )
+    from services.pin_design import check_design, render_design_checks
+
     unresolved = sum(1 for item in assignments if item.get("status") == "unresolved")
     provisional = sum(1 for item in assignments if item.get("status") == "provisional")
-    return f"# {project_name} Integration Verification\n\n## Target\n\n- Board: {board.get('label')} (`{board.get('id')}`)\n- MCU: {board.get('mcu')}\n\n" + "\n\n".join(blocks) + f"\n\n## Pin Assignment Result\n\n- Connections planned: {len(assignments)}\n- Provisional assignments: {provisional}\n- Unresolved assignments: {unresolved}\n"
+    return (
+        f"# {project_name} Integration Verification\n\n## Target\n\n- Board: {board.get('label')} (`{board.get('id')}`)\n- MCU: {board.get('mcu')}\n\n"
+        + "\n\n".join(blocks)
+        + f"\n\n## Pin Assignment Result\n\n- Connections planned: {len(assignments)}\n- Provisional assignments: {provisional}\n- Unresolved assignments: {unresolved}\n\n"
+        + render_design_checks(check_design(board, verifications, assignments))
+    )

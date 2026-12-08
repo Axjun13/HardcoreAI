@@ -1,5 +1,6 @@
 <script lang="ts">
   import { workspaceStore, actions } from "../store";
+  import { api } from "../api";
   import { 
     Upload, 
     FileText, 
@@ -9,8 +10,7 @@
     Sparkles, 
     BookOpen, 
     HelpCircle,
-    Link,
-    Clock
+    Link
   } from "lucide-svelte";
 
   let filesInput: HTMLInputElement;
@@ -73,12 +73,41 @@
     if (e.key === "Enter") handleIngestUrl();
   }
 
-  function deleteDoc(id: string, name: string) {
-    workspaceStore.update(s => ({
-      ...s,
-      ragDocuments: s.ragDocuments.filter(d => d.id !== id)
-    }));
-    actions.addBuildLog(`Purged RAG contextual document: ${name}`);
+  async function deleteDoc(name: string) {
+    if (!confirm(`Delete "${name}" from this project's knowledge base?`)) return;
+    await actions.deleteRagDocument(name);
+  }
+
+  // Web search & ingest: search, then fetch and index the top pages.
+  let webQuery = "";
+  let webBusy = false;
+  let webMessage = "";
+  let webResults: { title: string; url: string; snippet?: string; error?: string }[] = [];
+
+  async function handleWebSearch() {
+    const q = webQuery.trim();
+    if (!q || webBusy) return;
+    webBusy = true;
+    webMessage = "";
+    webResults = [];
+    try {
+      const res = await api.scrapeSearch(q, 3);
+      webResults = (res.search_results || []).filter((r: any) => r.url || r.error);
+      const failed = webResults.find((r) => r.error);
+      const queued = (res.background_urls || []).length;
+      if (!res.ingested?.length) {
+        webMessage = failed?.error ? `Web search failed: ${failed.error}` : "No pages found for that search.";
+      } else {
+        webMessage = `Indexed 1 page now${queued ? `; ${queued} more are being indexed in the background` : ""}.`;
+      }
+      await actions.fetchRagDocuments();
+      // Background pages land a few seconds later.
+      if (queued) setTimeout(() => actions.fetchRagDocuments(), 8000);
+    } catch (e: any) {
+      webMessage = e?.message || "Web search failed.";
+    } finally {
+      webBusy = false;
+    }
   }
 </script>
 
@@ -194,7 +223,7 @@
           </div>
           <button 
             class="delete-doc-btn" 
-            onclick={() => deleteDoc(doc.id, doc.name)}
+            onclick={() => deleteDoc(doc.name)}
             title="Remove document from AI workspace context"
           >
             <Trash2 size={12} />
@@ -261,18 +290,28 @@
       {/if}
     </div>
 
-    <!-- Web Search Placeholder -->
+    <!-- Web Search & Ingest -->
     <div class="web-search-placeholder">
       <div class="rag-section-title" style="margin-bottom: 8px;">
         <Globe size={13} style="color: var(--accent-violet);" />
         <span>WEB SEARCH & INGEST</span>
-        <span class="coming-soon-badge">Coming Soon</span>
       </div>
-      <div class="web-search-placeholder-body">
-        <Clock size={20} style="color: var(--text-dark); stroke-width: 1.5;" />
-        <p>Search the web and bulk-ingest pages directly into your RAG knowledge base.</p>
-        <span>Use the URL input above to ingest individual pages now, or ask the agent to call <code>search_and_ingest_web</code>.</span>
-      </div>
+      <form class="url-ingest-box" onsubmit={(e) => { e.preventDefault(); handleWebSearch(); }}>
+        <Search size={12} style="color: var(--accent-cyan); flex-shrink: 0;" />
+        <input
+          class="url-ingest-input"
+          placeholder="Search the web, e.g. BME280 datasheet I2C address"
+          bind:value={webQuery}
+          disabled={webBusy}
+        />
+        <button type="submit" class="url-ingest-btn" disabled={webBusy || !webQuery.trim()}>
+          {webBusy ? "Searching…" : "Search & Ingest"}
+        </button>
+      </form>
+      {#if webMessage}<p class="web-search-msg">{webMessage}</p>{/if}
+      {#each webResults.filter((r) => r.url) as r}
+        <a class="web-search-result" href={r.url} target="_blank" rel="noreferrer noopener" title={r.snippet || r.url}>{r.title || r.url}</a>
+      {/each}
     </div>
   </div>
 </div>
@@ -772,49 +811,24 @@
     border-top: 1px solid var(--border-color);
   }
 
-  .coming-soon-badge {
-    margin-left: auto;
-    font-size: 0.55rem;
-    font-weight: 600;
-    letter-spacing: 0.4px;
-    color: var(--accent-violet);
-    background: rgba(139, 92, 246, 0.08);
-    border: 1px solid rgba(139, 92, 246, 0.2);
-    border-radius: 10px;
-    padding: 1px 6px;
-    text-transform: none;
-  }
-
-  .web-search-placeholder-body {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: 6px;
-    padding: 12px 8px;
-    background: #0B0B0F;
-    border: 1px dashed var(--border-color);
-    border-radius: var(--radius-sm);
-  }
-
-  .web-search-placeholder-body p {
-    margin: 0;
-    font-size: 0.7rem;
-    font-weight: 600;
+  .web-search-msg {
+    margin: 6px 0 2px;
+    font-size: 0.65rem;
     color: var(--text-muted);
   }
 
-  .web-search-placeholder-body span {
-    font-size: 0.63rem;
-    color: var(--text-dark);
-    line-height: 1.35;
+  .web-search-result {
+    display: block;
+    font-size: 0.65rem;
+    color: var(--accent-cyan);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 2px 0;
   }
 
-  .web-search-placeholder-body code {
-    font-family: var(--font-mono);
-    color: var(--accent-cyan);
-    background: rgba(6, 182, 212, 0.08);
-    padding: 1px 4px;
-    border-radius: 3px;
-  }
+
+
+
+
 </style>

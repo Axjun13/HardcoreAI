@@ -16,6 +16,7 @@ from schemas import ComponentDefinition
 from services.component_resolution import context_to_markdown
 from services.hardware import workspace_dir
 from services.library_service import get_library, load_registry
+from services.free_tier import FREE_RESEARCH_PROMPT_ALLOWANCE
 
 
 # Catalogue controller cards and PlatformIO board ids are intentionally
@@ -136,7 +137,10 @@ async def evaluate_idea_understanding(
             result.update({"status": "READY", "understanding": 100, "missing": [],
                            "reason": "The clarification fallback was reached; confirm or edit the captured understanding."})
         return result
-    except Exception:
+    except Exception as exc:
+        # Keep the bounded fallback (an outage must not trap the user in a
+        # question loop) but report why, so the UI can say it is an estimate.
+        fallback["error"] = " ".join(str(exc).split())[:300] or type(exc).__name__
         return fallback
 
 
@@ -246,11 +250,23 @@ def normalize_research_state(state: dict[str, Any]) -> dict[str, Any]:
     normalized.setdefault("pin_configuration", {})
     normalized.setdefault("component_verifications", [])
     normalized.setdefault("pin_assignments", [])
+    normalized.setdefault("design_issues", [])
+    normalized.setdefault("board_requirements", {})
     normalized.setdefault("todos", [])
     normalized.setdefault("review_revision", 0)
     normalized.setdefault("verification_activity", {})
     normalized.setdefault("board_selection", {})
     normalized.setdefault("target_board_id", None)
+    # This is intentionally independent of workflow progress.  It measures
+    # completed Research prompts and drives the one-time Free checkpoint.
+    normalized["research_prompt_count"] = max(0, int(normalized.get("research_prompt_count") or 0))
+    normalized.setdefault("free_research_checkpoint_pending", False)
+    normalized.setdefault("free_research_checkpoint_completed", False)
+    normalized["prompt_efficiency"] = {
+        "used_prompts": normalized["research_prompt_count"],
+        "allowance": FREE_RESEARCH_PROMPT_ALLOWANCE,
+        "percent": min(100, round(normalized["research_prompt_count"] / FREE_RESEARCH_PROMPT_ALLOWANCE * 100)),
+    }
 
     contexts = normalized.get("contexts")
     if not isinstance(contexts, list):
@@ -729,13 +745,6 @@ def research_chat_messages(
             "use headings such as Goal, Constraints, Capabilities, Tradeoffs, or Recommended direction. "
             "The catalogue matches below are private background only: do not enumerate or recommend them "
             "unless the user explicitly asks about parts. Keep the reply conversational and under 160 words."
-            + (
-                "\n\nThe project is already configured for this target board: "
-                f"{board_context}. Use it as the current context. You may compare alternatives if asked, "
-                "but do not send the user back through board setup."
-                if board_context
-                else ""
-            )
         )
     elif stage == "final_review":
         system = (
@@ -752,6 +761,12 @@ def research_chat_messages(
             "Help make a firm component decision: compare relevant parts, voltage and current needs, bus "
             "and pin usage, physical/power tradeoffs, and firmware library support. Be direct, call out bad "
             "fits, and end with the next concrete selection decision. Keep it under 200 words."
+        )
+    if board_context:
+        system += (
+            f"\n\nTARGET BOARD: {board_context}. This board is fixed. Design around it and do not "
+            "recommend, compare against, or switch to a different controller board unless the user "
+            "explicitly asks to change the board."
         )
     return [
         {"role": "system", "content": system},

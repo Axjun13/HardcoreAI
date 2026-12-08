@@ -61,6 +61,15 @@
         e instanceof Error ? e.message : "Unable to update project access";
     }
   }
+  async function togglePremium(user: any, event?: MouseEvent) {
+    event?.stopPropagation();
+    try {
+      const unlocked = !Boolean(user.premium_unlocked);
+      await api.setAdminPremium(user.id, unlocked);
+      user.premium_unlocked = unlocked;
+      if (detail?.user?.id === user.id) detail.user.premium_unlocked = unlocked;
+    } catch (e) { error = e instanceof Error ? e.message : "Unable to update Premium access"; }
+  }
   async function search() {
     page = 1;
     await loadUsers();
@@ -106,6 +115,12 @@
             No AI usage recorded in this period.
           </p>{/if}
       </div>
+      <h3>Action Mode willingness</h3>
+      <div class="cards conversion-cards">
+        <article><b>{fmt(dashboard.conversion_funnel?.asked || 0)}</b><span>Users asked</span></article>
+        <article><b>{fmt(dashboard.conversion_funnel?.yes_count || 0)} ({dashboard.conversion_funnel?.yes_percentage || 0}%)</b><span>YES</span></article>
+        <article><b>{fmt(dashboard.conversion_funnel?.no_count || 0)} ({dashboard.conversion_funnel?.no_percentage || 0}%)</b><span>NO</span></article>
+      </div>
       <div class="users-head">
         <h3>Users</h3>
         <input
@@ -127,6 +142,7 @@
               <th>Tokens</th>
               <th>Paid interest</th>
               <th>Project Access</th>
+              <th>Premium</th>
               <th></th>
             </tr>
           </thead>
@@ -171,6 +187,7 @@
                       : "2-project limit"}</button
                   ></td
                 >
+                <td><button class="access-toggle" class:unlocked={u.premium_unlocked} onclick={(event) => togglePremium(u, event)}>{u.premium_unlocked ? "Premium unlocked" : "Free"}</button></td>
                 <td
                   class="chevron"
                   aria-label={expandedId === u.id
@@ -182,7 +199,7 @@
 
               {#if expandedId === u.id && detail}
                 <tr class="details">
-                  <td colspan="10">
+                  <td colspan="11">
                     <div class="details-grid">
                       <div>
                         <h4>User Details</h4>
@@ -195,6 +212,8 @@
                               >{detail.user.email}</a
                             >
                           </dd>
+                          <dt>Premium access</dt>
+                          <dd><button class="access-toggle" class:unlocked={detail.user.premium_unlocked} onclick={(event) => togglePremium(detail.user, event)}>{detail.user.premium_unlocked ? "Premium unlocked" : "Free tier"}</button></dd>
                           <dt>Phone</dt>
                           <dd>{value(detail.user.phone_number)}</dd>
                           <dt>Company / Organization</dt>

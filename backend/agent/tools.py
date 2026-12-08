@@ -153,6 +153,7 @@ class Toolbox:
         project_id: str | None = None,
         build_output: str = "",
         auto_approve: bool = False,
+        probe: str | None = None,
         target_board_id: str | None = None,
     ) -> None:
         self.project_name = project_name
@@ -171,9 +172,12 @@ class Toolbox:
         # validation is the backstop when a model ignores the prompt and tries
         # to generate firmware for another MCU family.
         self.target_board_id = target_board_id
+        # Approved Research pin map, set by the solver; generate_hal uses it.
+        self.pin_assignments: list[dict] = []
         # Session-level auto-approve toggle. It covers plans, file changes, and
         # builds. Physical-device flashing always remains separately gated.
         self.auto_approve = auto_approve
+        self.probe = probe
         # Immutable snapshot of the files as they were when the run started. Used
         # to (a) render an accurate before/after diff for each proposal and (b)
         # let the agent loop detect which files a tool actually changed.
@@ -184,6 +188,10 @@ class Toolbox:
         self._last_emitted: dict[str, str | None] = {
             p: m.get("content") for p, m in self.baseline.items()
         }
+        # Build-fix loop guard: failed builds in a row, and the last error set,
+        # so a "fix" that changes nothing is caught.
+        self._failed_builds = 0
+        self._last_failure_signature: frozenset[str] | None = None
 
     def drain_pending_changes(self) -> list[str]:
         """Return paths whose content changed since they were last surfaced.
@@ -434,6 +442,13 @@ class Toolbox:
         output = (self.build_output or "").strip()
         if not output:
             return "Build Output console is empty. Ask the user to build the project, or have them copy and paste the Build Output if this snapshot is unavailable."
+        from services.build_diagnostics import parse_build_output, summarize_build
+
+        diagnosis = parse_build_output(output)
+        if diagnosis.errors or diagnosis.size:
+            # The structured report is what matters; the raw tail is a backstop.
+            report = summarize_build(success=not diagnosis.errors, output=output, files=self.files)
+            return report + "\n\n(raw log tail)\n" + output[-2000:]
         if len(output) > 12000:
             output = output[-12000:]
             return "(showing the last 12000 characters of Build Output)\n" + output
@@ -462,15 +477,96 @@ class Toolbox:
             self.user_confirmed_action = ""
         from services import hardware
 
-        result = hardware.build_project(self.project_id)
+        # Build a copy that includes this run's unapproved edits; the real
+        # project folder only has what the user has already allowed.
+        staged = {
+            path: (meta or {}).get("content", "") if path in self.files else None
+            for path in set(self.files) | set(self.baseline)
+            for meta in [self.files.get(path)]
+            if (meta or {}).get("content") != (self.baseline.get(path) or {}).get("content")
+        }
+        try:
+            shadow = hardware.prepare_shadow_workspace(self.project_id, staged)
+        except OSError as exc:
+            return f"ERROR: could not prepare the build folder: {exc}"
+        result = hardware.build_project(self.project_id, workspace=shadow)
         # Persist the real output so read_build_output() reflects this build.
         self.build_output = result.output or ""
-        tail = (result.output or "").strip()
-        if len(tail) > 4000:
-            tail = "(last 4000 chars)\n" + tail[-4000:]
+        return self._build_report(result)
+
+    # A failed build may be fixed and rebuilt this many times in one run
+    # before the agent must stop and ask the user.
+    MAX_FIX_ROUNDS = 3
+
+    def _build_report(self, result) -> str:
+        from services.build_diagnostics import parse_build_output, summarize_build
+
         status = "SUCCESS" if result.success else f"FAILED (exit {result.returncode})"
         fw = f"\nFirmware: {result.firmware_path}" if result.firmware_path else ""
-        return f"Build {status} in {result.duration_s}s.{fw}\n\n{tail}"
+        report = summarize_build(success=result.success, output=result.output or "", files=self.files)
+        text = f"Build {status} in {result.duration_s}s.{fw}\n\n{report}".rstrip()
+        if result.success:
+            self._failed_builds = 0
+            self._last_failure_signature = None
+            return text
+        signature = parse_build_output(result.output or "").signature
+        repeated = bool(signature) and signature == self._last_failure_signature
+        self._failed_builds += 1
+        self._last_failure_signature = signature
+        if repeated or self._failed_builds >= self.MAX_FIX_ROUNDS:
+            reason = (
+                "the same errors came back after your last fix"
+                if repeated else f"the build has now failed {self._failed_builds} times in a row"
+            )
+            text += (
+                f"\n\nSTOP: {reason}. Do not build again in this run. Explain the remaining error(s) "
+                "to the user in plain words, say what you tried, and ask how they want to proceed."
+            )
+        return text
+
+    @tool
+    def read_serial(self, seconds: int = 5) -> str:
+        """Read the board's live serial output for a few seconds (after flashing, to check it runs).
+
+        Uses the port open in the Serial tab, or the only connected serial port.
+        Opening a port usually resets Arduino/ESP boards, so startup messages
+        appear. Read-only; it never sends anything to the board."""
+        import time as _time
+
+        from services.serial_monitor import SerialError, list_ports, manager
+
+        seconds = max(1, min(int(seconds or 5), 20))
+        open_ports = manager.open_ports()
+        opened_here = False
+        if open_ports:
+            port = next(iter(open_ports))
+        else:
+            ports = [p["port"] for p in list_ports()]
+            if not ports:
+                return "No serial port found. The board is not connected over USB serial (an ST-Link alone has no serial output unless the board exposes its virtual COM port)."
+            if len(ports) > 1:
+                return "Several serial ports are connected (" + ", ".join(ports) + "). Ask the user to pick one in the Serial tab and connect, then call read_serial again."
+            port = ports[0]
+            ini = (self.files.get("platformio.ini") or {}).get("content", "")
+            match = _re.search(r"^\s*monitor_speed\s*=\s*(\d+)", ini, flags=_re.MULTILINE)
+            try:
+                manager.open(port, int(match.group(1)) if match else 115200)
+            except SerialError as exc:
+                return f"ERROR: {exc}"
+            opened_here = True
+        start = manager.status(port)["lines"]
+        _time.sleep(seconds)
+        lines = manager.recent(port, limit=120, after_seq=start)
+        if opened_here:
+            manager.close(port)
+        baud = manager.status(port)["baud"]
+        if not lines:
+            return (f"No serial output on {port} at {baud} baud in {seconds} s. Check the baud rate matches "
+                    "Serial.begin / the UART init, that the firmware prints, and that TX/RX are wired to this port.")
+        text = "\n".join(line["text"] for line in lines)
+        if len(text) > 4000:
+            text = "...\n" + text[-4000:]
+        return f"Serial output from {port} at {baud} baud ({len(lines)} lines in {seconds} s):\n{text}"
 
     @tool
     def flash(self, confirmed: bool = False) -> str:
@@ -495,7 +591,7 @@ class Toolbox:
         self.user_confirmed_action = ""
         from services import hardware
 
-        result = hardware.flash_project(self.project_id)
+        result = hardware.flash_project(self.project_id, probe=self.probe)
         if result.flashed:
             return f"Flash SUCCESS.\n\n{(result.output or '').strip()[-2000:]}"
         if result.reason == "no_device":
@@ -559,7 +655,10 @@ class Toolbox:
             elif uses_espidf_framework(device):
                 generated = generate_espidf_files(board=board, peripherals=peripheral_dicts)
             else:
-                generated = generate_hal_files(board=board, peripherals=peripheral_dicts)
+                generated = generate_hal_files(
+                    board=board, peripherals=peripheral_dicts,
+                    pin_assignments=getattr(self, "pin_assignments", None) or [],
+                )
         except UnsupportedFamilyError as exc:
             return f"ERROR: {exc}"
         except Exception as exc:  # noqa: BLE001 — surface generation errors to the model
@@ -578,10 +677,23 @@ class Toolbox:
             self.files[rel_path] = {"language": language, "content": content}
 
         paths = ", ".join(sorted(generated))
-        return (
+        message = (
             f"Generated {len(generated)} framework-specific file(s) for {board} "
             f"({', '.join(ids)}): {paths}. Staged as diff proposals for approval."
         )
+        bus_ids = [pid for pid in ids if pid.startswith(("usart", "uart", "i2c", "spi"))]
+        if bus_ids and not (uses_arduino_framework(device) or uses_espidf_framework(device)):
+            if "src/hal/msp_init.c" in generated:
+                message += (
+                    " src/hal/msp_init.c already turns on the peripheral clocks and sets the "
+                    "UART/I2C/SPI pins (HAL_*_MspInit). Do not write those callbacks yourself."
+                )
+            else:
+                message += (
+                    " No pin setup was generated for this family: write HAL_*_MspInit for "
+                    f"{', '.join(bus_ids)} (peripheral clock + GPIO alternate function)."
+                )
+        return message
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,11 @@ Only llama.cpp and Ollama are contacted directly. Every legacy cloud-provider
 selection is kept as a compatibility alias, but is sent to the server-owned
 model policy at ``HARDCOREAI_PROXY_URL`` with the user's Supabase access token.
 Provider API keys are intentionally not read by the distributed application.
+
+Local development exception: when ``GEMINI_API_KEY`` is set in ``backend/.env``
+(and ``HARDCOREAI_LLM`` is not ``proxy``), cloud selections are sent directly to
+Google's OpenAI-compatible Gemini endpoint using ``GEMINI_MODEL``. Never ship a
+build with that key — ``scripts/release.mjs`` refuses releases that contain it.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -19,6 +25,7 @@ import httpx
 import core.config  # noqa: F401 - loads public/local configuration
 from core.security import request_access_token, request_user_id
 from db.usage import record_usage
+from services.free_tier import FreeTierLimitError, action_allowance
 
 LLAMACPP_URL = os.environ.get("LLAMACPP_URL", "http://127.0.0.1:62021").rstrip("/")
 LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "prism-bonsai-8b-1bit")
@@ -31,10 +38,38 @@ CLOUD_PROXY_URL = os.environ.get(
 
 TEMPERATURE = 0.1
 MAX_TOKENS = 4096
-HTTP_TIMEOUT = 120.0
+# Local models may take several minutes to return a large tool call on modest
+# hardware.  Keep this aligned with the agent's per-call timeout instead of
+# failing an otherwise healthy long-running task after two minutes.
+HTTP_TIMEOUT = float(os.environ.get("LLM_HTTP_TIMEOUT_SECONDS", "300"))
 CLOUD_MAX_ATTEMPTS = max(1, int(os.environ.get("CLOUD_MAX_ATTEMPTS", "3")))
 CLOUD_RETRY_STATUSES = {500, 502, 503, 504}
 CLOUD_PROVIDER_ALIASES = {"cloud", "openrouter", "gemini", "deepseek", "sarvam"}
+
+# Direct Gemini for locally hosted development (see module docstring).
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
+GEMINI_OPENAI_URL = os.environ.get(
+    "GEMINI_OPENAI_URL",
+    "https://generativelanguage.googleapis.com/v1beta/openai",
+).rstrip("/")
+# Gemini "thinking" models count reasoning tokens against max_tokens, so the
+# 4096 default used for local models can truncate long firmware files.
+GEMINI_MAX_TOKENS = int(os.environ.get("GEMINI_MAX_TOKENS", "32768"))
+USE_LOCAL_GEMINI = bool(GEMINI_API_KEY) and (
+    os.environ.get("HARDCOREAI_LLM", "").strip().lower() != "proxy"
+)
+# Opt-in: when the Gemini key's quota is used up, send the call through the
+# HardcoreAI proxy instead of failing (GEMINI_FALLBACK=proxy).
+GEMINI_FALLBACK_TO_PROXY = os.environ.get("GEMINI_FALLBACK", "").strip().lower() == "proxy"
+# When the configured model is overloaded (503) or unreachable after retries,
+# try this model once before failing. Set GEMINI_FALLBACK_MODEL= to disable.
+GEMINI_FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash").strip()
+# On by default for Gemini: send the agent's tools as native function
+# declarations instead of relying on the THINK/CALL text protocol alone (live
+# A/B: half the requests, ~40% fewer input tokens). Set GEMINI_NATIVE_TOOLS=0
+# to fall back to the text protocol.
+GEMINI_NATIVE_TOOLS = os.environ.get("GEMINI_NATIVE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
 
 PROVIDERS = {
     "llamacpp": {
@@ -84,6 +119,9 @@ class CompletionText(str):
     model: str
     context_window: int
     quota: dict[str, Any]
+    # A native function call, when the provider returned one:
+    # {"name": str, "arguments": dict, "thought": str}
+    tool_call: dict[str, Any] | None
 
     def __new__(
         cls,
@@ -93,12 +131,14 @@ class CompletionText(str):
         model: str = "",
         context_window: int = 0,
         quota: dict[str, Any] | None = None,
+        tool_call: dict[str, Any] | None = None,
     ):
         obj = super().__new__(cls, value)
         obj.usage = usage or {}
         obj.model = model
         obj.context_window = context_window
         obj.quota = quota or {}
+        obj.tool_call = tool_call
         return obj
 
 
@@ -107,6 +147,7 @@ class LLMError(RuntimeError):
 
     gateway_code: str = ""
     retryable: bool = False
+    quota_exhausted: bool = False
 
 
 def context_window_for_model(model: str, provider: str = "") -> int:
@@ -129,9 +170,16 @@ def context_window_for_model(model: str, provider: str = "") -> int:
     return 32_768
 
 
+def _provider_metadata(provider: str) -> dict:
+    """Provider metadata, reflecting direct local Gemini when it is active."""
+    meta = dict(PROVIDERS.get(provider) or {})
+    if provider in CLOUD_PROVIDER_ALIASES and USE_LOCAL_GEMINI:
+        meta.update(label=f"Gemini {GEMINI_MODEL} (local key)", model=GEMINI_MODEL)
+    return meta
+
+
 def model_for_provider(provider: str) -> str:
-    meta = PROVIDERS.get(provider) or {}
-    return str(meta.get("model") or "unknown")
+    return str(_provider_metadata(provider).get("model") or "unknown")
 
 
 def context_window_for_provider(provider: str) -> int:
@@ -142,13 +190,13 @@ def available_providers() -> list[dict]:
     return [
         {
             "id": provider,
-            "available": bool(CLOUD_PROXY_URL)
+            "available": (USE_LOCAL_GEMINI or bool(CLOUD_PROXY_URL))
             if provider in CLOUD_PROVIDER_ALIASES
             else True,
-            **metadata,
+            **_provider_metadata(provider),
             "context_window": context_window_for_provider(provider),
         }
-        for provider, metadata in PROVIDERS.items()
+        for provider in PROVIDERS
     ]
 
 
@@ -518,6 +566,243 @@ async def _gateway_stream(
                 raise LLMError("HardcoreAI Cloud is temporarily unavailable.") from exc
 
 
+def _gemini_messages(messages: list[dict]) -> list[dict[str, str]]:
+    """Keep only roles/content the OpenAI-compatible Gemini endpoint accepts."""
+    system = "\n\n".join(
+        str(m.get("content") or "") for m in messages if m.get("role") == "system"
+    ).strip()
+    out = [
+        {"role": str(m.get("role")), "content": str(m.get("content") or "")}
+        for m in messages
+        if m.get("role") in {"user", "assistant"} and str(m.get("content") or "")
+    ]
+    if system:
+        out.insert(0, {"role": "system", "content": system})
+    if not out or out[-1]["role"] != "user":
+        # Gemini requires the conversation to end with a user turn.
+        out.append({"role": "user", "content": "Continue."})
+    return out
+
+
+def _gemini_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {GEMINI_API_KEY}", "Content-Type": "application/json"}
+
+
+async def _gemini_error(response: httpx.Response) -> LLMError:
+    message = ""
+    try:
+        data = json.loads((await response.aread()).decode(errors="replace"))
+        if isinstance(data, list) and data:
+            data = data[0]
+        error = data.get("error") if isinstance(data, dict) else None
+        if isinstance(error, dict):
+            message = str(error.get("message") or "")
+    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+        pass
+    raw = message
+    message = " ".join(message.split())[:300]
+    status = response.status_code
+    # A 429 is either a short rate limit (worth retrying) or a used-up quota
+    # such as the free-tier daily request cap (retrying only burns time).
+    # Google says "retry in 13h31m" for the daily cap too, so a retry hint only
+    # means a short limit when the wait is under two minutes.
+    per_minute = bool(re.search(r"per.?minute|perminute", raw, re.IGNORECASE))
+    daily = bool(re.search(r"per.?day|perday|requests per day", raw, re.IGNORECASE))
+    wait = re.search(r"retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", raw, re.IGNORECASE)
+    if wait and not daily:
+        hours, minutes, seconds = (float(part or 0) for part in wait.groups())
+        per_minute = per_minute or hours * 3600 + minutes * 60 + seconds < 120
+    quota_exhausted = status == 429 and (daily or not per_minute)
+    if status in (401, 403):
+        text = "Gemini rejected the API key in backend/.env (GEMINI_API_KEY)"
+    elif status == 404:
+        text = f"Gemini model '{GEMINI_MODEL}' was not found — check GEMINI_MODEL in backend/.env"
+    elif quota_exhausted:
+        text = (f"Gemini quota for {GEMINI_MODEL} is used up on this API key "
+                "(enable billing in Google AI Studio, or set GEMINI_FALLBACK=proxy in backend/.env)")
+        message = ""
+    elif status == 429:
+        text = "Gemini rate limit reached; retrying shortly may work"
+    else:
+        text = f"Gemini returned HTTP {status}"
+    error = LLMError(f"{text}{': ' + message if message else ''}.")
+    error.retryable = status in CLOUD_RETRY_STATUSES or (status == 429 and not quota_exhausted)
+    error.quota_exhausted = quota_exhausted
+    return error
+
+
+def _gemini_payload(
+    messages: list[dict], *, stream: bool, model: str | None = None, tools: list[dict] | None = None
+) -> dict:
+    payload: dict[str, Any] = {
+        "model": model or GEMINI_MODEL,
+        "messages": _gemini_messages(messages),
+        "temperature": TEMPERATURE,
+        "max_tokens": GEMINI_MAX_TOKENS,
+        "stream": stream,
+    }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+    if stream:
+        payload["stream_options"] = {"include_usage": True}
+    return payload
+
+
+def _gemini_models() -> list[str]:
+    """The configured model, then the fallback used when it is overloaded."""
+    return list(dict.fromkeys(m for m in (GEMINI_MODEL, GEMINI_FALLBACK_MODEL) if m))
+
+
+async def _gemini_backoff(response: httpx.Response | None, attempt: int) -> None:
+    # Overload (503) clears in seconds, not milliseconds: back off 1.5 s, 3 s, 6 s.
+    retry_after = response.headers.get("retry-after", "").strip() if response is not None else ""
+    try:
+        delay = min(10.0, max(0.0, float(retry_after)))
+    except ValueError:
+        delay = min(6.0, 1.5 * (2 ** attempt))
+    await asyncio.sleep(delay)
+
+
+def _overloaded(error: LLMError) -> bool:
+    """Worth trying the fallback model: overload or outage, not a bad key or quota."""
+    return bool(getattr(error, "retryable", False)) and not getattr(error, "quota_exhausted", False)
+
+
+def native_tools_enabled(provider: str) -> bool:
+    """Native function calling is only wired for the direct Gemini path."""
+    return GEMINI_NATIVE_TOOLS and provider in CLOUD_PROVIDER_ALIASES and USE_LOCAL_GEMINI
+
+
+def _native_tool_call(message: dict) -> dict[str, Any] | None:
+    calls = message.get("tool_calls") or []
+    if not calls:
+        return None
+    function = (calls[0] or {}).get("function") or {}
+    name = str(function.get("name") or "").strip()
+    if not name:
+        return None
+    raw_args = function.get("arguments") or {}
+    if isinstance(raw_args, str):
+        try:
+            raw_args = json.loads(raw_args or "{}")
+        except ValueError:
+            raw_args = {}
+    return {
+        "name": name,
+        "arguments": raw_args if isinstance(raw_args, dict) else {},
+        "thought": str(message.get("content") or "").strip(),
+    }
+
+
+def _tool_call_text(call: dict[str, Any]) -> str:
+    """A readable THINK/CALL rendering of a native call, kept in the history."""
+    args = dict(call["arguments"])
+    body = str(args.pop("body", "") or "")
+    rendered = ", ".join(json.dumps(value) for value in args.values())
+    text = f"CALL {call['name']}({rendered})"
+    if call.get("thought"):
+        text = f"THINK: {call['thought']}\n{text}"
+    if body:
+        text = f"{text}\n{body}"
+    return text
+
+
+async def _gemini_complete(messages: list[dict], tools: list[dict] | None = None) -> CompletionText:
+    url = f"{GEMINI_OPENAI_URL}/chat/completions"
+    last_error: LLMError | None = None
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+        for model_name in _gemini_models():
+            for attempt in range(CLOUD_MAX_ATTEMPTS):
+                try:
+                    response = await client.post(url, headers=_gemini_headers(), json=_gemini_payload(messages, stream=False, model=model_name, tools=tools))
+                except httpx.RequestError as exc:
+                    last_error = LLMError("Gemini is unreachable from this machine.")
+                    last_error.retryable = True
+                    if attempt + 1 < CLOUD_MAX_ATTEMPTS:
+                        await _gemini_backoff(None, attempt)
+                        continue
+                    break
+                if response.status_code != 200:
+                    last_error = await _gemini_error(response)
+                    if last_error.retryable and attempt + 1 < CLOUD_MAX_ATTEMPTS:
+                        await _gemini_backoff(response, attempt)
+                        continue
+                    if _overloaded(last_error):
+                        break  # try the fallback model
+                    raise last_error
+                try:
+                    data = response.json()
+                    message = data["choices"][0]["message"]
+                    content = message.get("content") or ""
+                    tool_call = _native_tool_call(message) if tools else None
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                    raise LLMError("Gemini returned an invalid response.") from exc
+                if tool_call:
+                    content = _tool_call_text(tool_call)
+                if not content.strip():
+                    last_error = LLMError("Gemini returned an empty response. Please try again.")
+                    if attempt + 1 < CLOUD_MAX_ATTEMPTS:
+                        continue
+                    break
+                model = str(data.get("model") or model_name)
+                return CompletionText(
+                    content,
+                    usage=_normalise_openai_usage(data),
+                    model=model,
+                    context_window=context_window_for_model(model, "gemini"),
+                    tool_call=tool_call,
+                )
+    raise last_error or LLMError("Gemini returned an empty response. Please try again.")
+
+
+async def _gemini_stream(
+    messages: list[dict], *, provider: str, mode: str, project_id: str | None
+) -> AsyncIterator[str]:
+    url = f"{GEMINI_OPENAI_URL}/chat/completions"
+    usage: dict[str, int] = {}
+    emitted = False
+    last_error: LLMError | None = None
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+        for model_name in _gemini_models():
+            model = model_name
+            for attempt in range(CLOUD_MAX_ATTEMPTS):
+                try:
+                    async with client.stream("POST", url, headers=_gemini_headers(), json=_gemini_payload(messages, stream=True, model=model_name)) as response:
+                        if response.status_code != 200:
+                            last_error = await _gemini_error(response)
+                            if last_error.retryable and attempt + 1 < CLOUD_MAX_ATTEMPTS:
+                                await _gemini_backoff(response, attempt)
+                                continue
+                            if _overloaded(last_error):
+                                break  # try the fallback model
+                            raise last_error
+                        async for line in response.aiter_lines():
+                            chunk, event_usage, event_model = _parse_sse_data(line)
+                            if event_usage and event_usage.get("total_tokens", 0):
+                                usage = event_usage
+                            if event_model:
+                                model = event_model
+                            if chunk:
+                                emitted = True
+                                yield chunk
+                        if not emitted:
+                            raise LLMError("Gemini returned an empty response. Please try again.")
+                        record_usage(user_id=request_user_id(), project_id=project_id, provider=provider, model=model, request_type=mode, usage=usage)
+                        return
+                except httpx.RequestError as exc:
+                    # Never retry after text was emitted: it would duplicate output.
+                    if emitted:
+                        raise LLMError("Gemini is unreachable from this machine.") from exc
+                    last_error = LLMError("Gemini is unreachable from this machine.")
+                    last_error.retryable = True
+                    if attempt + 1 < CLOUD_MAX_ATTEMPTS:
+                        await _gemini_backoff(None, attempt)
+                        continue
+                    break
+    raise last_error or LLMError("Gemini returned an empty response. Please try again.")
+
+
 async def complete(
     provider: str,
     messages: list[dict],
@@ -526,8 +811,25 @@ async def complete(
     project_id: str | None = None,
     agent_run_id: str | None = None,
     access_token: str | None = None,
+    tools: list[dict] | None = None,
 ) -> CompletionText:
-    if provider in CLOUD_PROVIDER_ALIASES:
+    if mode == "agent" and request_user_id():
+        # Reserve the maximum provider completion plus a conservative prompt
+        # estimate before sending work to the model; this is server-side only.
+        try:
+            action_allowance(request_user_id(), project_id=project_id, requested_tokens=MAX_TOKENS + sum(max(1, len(str(m.get("content") or "")) // 4) for m in messages))
+        except FreeTierLimitError as exc:
+            raise LLMError(str(exc)) from exc
+    result = None
+    if provider in CLOUD_PROVIDER_ALIASES and USE_LOCAL_GEMINI:
+        try:
+            result = await _gemini_complete(messages, tools=tools if native_tools_enabled(provider) else None)
+        except LLMError as exc:
+            if not (exc.quota_exhausted and GEMINI_FALLBACK_TO_PROXY):
+                raise
+    if result is not None:
+        pass
+    elif provider in CLOUD_PROVIDER_ALIASES:
         result = await _gateway_complete(
             messages,
             mode=mode,
@@ -562,6 +864,21 @@ async def stream(
     agent_run_id: str | None = None,
     access_token: str | None = None,
 ) -> AsyncIterator[str]:
+    if mode == "agent" and request_user_id():
+        try:
+            action_allowance(request_user_id(), project_id=project_id, requested_tokens=MAX_TOKENS + sum(max(1, len(str(m.get("content") or "")) // 4) for m in messages))
+        except FreeTierLimitError as exc:
+            raise LLMError(str(exc)) from exc
+    if provider in CLOUD_PROVIDER_ALIASES and USE_LOCAL_GEMINI:
+        try:
+            async for chunk in _gemini_stream(messages, provider=provider, mode=mode, project_id=project_id):
+                yield chunk
+            return
+        except LLMError as exc:
+            # Quota errors arrive before any text, so falling back cannot
+            # duplicate output.
+            if not (exc.quota_exhausted and GEMINI_FALLBACK_TO_PROXY):
+                raise
     if provider in CLOUD_PROVIDER_ALIASES:
         async for chunk in _gateway_stream(
             messages,

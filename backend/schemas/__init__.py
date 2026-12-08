@@ -158,6 +158,8 @@ class AgentRequest(BaseModel):
     # When true, the agent auto-accepts plans, code/file changes, and builds.
     # Flashing physical hardware always requires a separate explicit approval.
     auto_approve: bool = False
+    # Debug probe chosen in Target settings; used when the agent flashes an STM32.
+    probe: str | None = None
     # One stable id is reused for every paid LLM/search call made by this run.
     agent_run_id: UUID | None = None
 
@@ -254,6 +256,7 @@ class FlashResult(BaseModel):
 class DebugStartRequest(BaseModel):
     """Request body for POST /debug/start."""
     board: str | None = None  # None = resolve from the project's stored board_id
+    probe: str | None = None  # "ST-Link V2" | "J-Link" | "CMSIS-DAP"; None = ST-Link
 
 class DebugBreakpointRequest(BaseModel):
     """Set a breakpoint at file:line."""

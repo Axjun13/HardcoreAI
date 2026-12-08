@@ -107,6 +107,95 @@ def infer_board_requirements(plan: str, components: list[dict[str, Any]]) -> dic
     }
 
 
+# How specifically a piece of text names a board.  Naming the exact board
+# (its PlatformIO id or label) beats naming its MCU, which beats naming only
+# the chip family; a family match alone ties every board in that family.
+_MENTION_BOARD, _MENTION_MCU, _MENTION_FAMILY = 3, 2, 1
+_MENTION_BONUS = {_MENTION_BOARD: 30_000, _MENTION_MCU: 20_000, _MENTION_FAMILY: 10_000}
+
+
+_GENERIC_WORDS = {
+    "sensor", "node", "board", "dev", "devkit", "kit", "module", "mini", "micro", "station", "ethernet",
+    "wifi", "wireless", "controller", "shield", "iot", "smart", "lite", "plus", "pro", "one", "core",
+    "thing", "things", "development", "starter", "basic", "base", "motor", "display", "audio", "camera",
+    "gateway", "hub", "logger", "monitor", "weather", "home", "robot", "light", "led", "power", "usb",
+    "serial", "radio", "lora", "edge", "box", "the", "a", "and", "with", "v1", "v2",
+}
+
+
+def _distinctive(name: str | None) -> bool:
+    """True when a name identifies a product rather than a common phrase."""
+    name = (name or "").strip()
+    if re.search(r"\d", name):
+        return True
+    words = [w for w in re.split(r"[\s_()-]+", name.casefold()) if w]
+    return len(words) >= 2 and any(w not in _GENERIC_WORDS for w in words)
+
+
+def _board_names(device: Device) -> list[str]:
+    """Names that identify this exact board, not just its chip.
+
+    Registry labels look like "STM32F407VGT6 (ST STM32F4DISCOVERY)" or
+    "Arduino Uno (ATmega328P)": the board name is whichever side of the
+    brackets is not the MCU, optionally without a vendor word in front.
+    """
+    # A single plain word ("ethernet", "nano", "feather") is too common to
+    # count as naming a board; product names have a digit or several words.
+    names = [name for name in (device.id, device.label) if _distinctive(name)]
+    match = re.fullmatch(r"\s*(.*?)\s*\((.*)\)\s*", device.label or "")
+    if match:
+        derived = []
+        for part in match.groups():
+            derived.append(part)
+            words = part.split()
+            if len(words) > 1:
+                derived.append(" ".join(words[1:]))
+        # A derived name must look like a product name, so a plain word such
+        # as "Station" in "M5Stack Station" cannot match "weather station".
+        names += [name for name in derived if _distinctive(name)]
+    mcu = _normal(device.mcu)
+    # A fragment of the MCU name ("STM32F407VG" in "STM32F407VGT6") names the
+    # chip, not this board, so it must not outrank other boards with that chip.
+    return [
+        name for name in dict.fromkeys(names)
+        if len(_normal(name)) >= 4 and _normal(name) not in mcu and _normal(name) != _normal(device.family)
+    ]
+
+
+def _mention(device: Device, compact_text: str) -> tuple[int, int, str | None]:
+    """Return (strength, matched length, matched text) for a device mention."""
+    if not compact_text:
+        return 0, 0, None
+    best: tuple[int, int, str | None] = (0, 0, None)
+    for strength, values in (
+        (_MENTION_BOARD, _board_names(device)),
+        (_MENTION_MCU, (device.mcu,)),
+        (_MENTION_FAMILY, (device.family,)),
+    ):
+        for value in values:
+            key = _normal(value or "")
+            if len(key) >= 4 and key in compact_text and (strength, len(key)) > best[:2]:
+                best = (strength, len(key), value)
+    return best
+
+
+def user_research_text(state: dict[str, Any], latest: str = "") -> str:
+    """Only the user's own Research messages.
+
+    A board the assistant mentioned while comparing options is not a board the
+    user chose, so board mentions are read from user turns only.
+    """
+    parts = [
+        str(message.get("content") or "").strip()
+        for context in state.get("contexts") or []
+        for message in context.get("messages") or []
+        if message.get("role") == "user" and str(message.get("content") or "").strip()
+    ]
+    if latest.strip():
+        parts.append(latest.strip())
+    return "\n".join(parts)
+
+
 def _pin_capacity(device: Device) -> int | None:
     if device.pin_metadata:
         return sum(
@@ -167,12 +256,11 @@ def _rank_device(
     score = _CANONICAL_PRIORITY.get(device.id, 0)
     reasons: list[str] = []
     warnings: list[str] = []
-    compact = _normal(text)
-    identities = [device.id, device.label, device.mcu, device.family]
-    exact = next((value for value in identities if len(_normal(value)) >= 4 and _normal(value) in compact), None)
-    if exact:
-        score += 10_000
-        reasons.append(f"The approved plan explicitly names {exact}.")
+    strength, length, exact = _mention(device, _normal(text))
+    if strength:
+        # Longer matches are more specific ("stm32f407vg" over "stm32f4").
+        score += _MENTION_BONUS[strength] + length
+        reasons.append(f"You named {exact}.")
 
     for capability in requirements["connectivity"]:
         if _capability(device, capability):
@@ -251,24 +339,38 @@ def select_board_for_plan(
     components: list[dict[str, Any]],
     current_board_id: str | None = None,
     limit: int = 5,
+    user_text: str | None = None,
+    requirements_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Rank the entire registry and return a validated target decision."""
-    requirements = infer_board_requirements(plan, components)
+    """Rank the entire registry and return a validated target decision.
+
+    ``user_text`` is what the user themself wrote. When given, only it can
+    name a board; ``plan`` (which may include assistant replies) is still used
+    for capability requirements.
+    """
+    from services.board_profiles import (
+        CURATED_BOARDS, fit_score, hard_requirements, merge_requirements,
+        profile_misses, requirements_from_text, tradeoff_line,
+    )
+
+    # Rule-based requirements from the text and parts, plus anything the
+    # model extracted at idea confirmation (requirements_override).
+    requirements = merge_requirements(
+        infer_board_requirements(plan, components),
+        requirements_from_text(user_text if user_text is not None else plan),
+        requirements_override,
+    )
+    for key in ("connectivity", "protocols"):
+        requirements.setdefault(key, [])
+    for key in ("minimum_gpio", "needs_analog", "needs_pwm", "framework"):
+        requirements.setdefault(key, 0 if key == "minimum_gpio" else None if key == "framework" else False)
+    hard = hard_requirements(requirements)
     explicit_component_board = selected_target_board_id(components)
-    text = plan or ""
+    text = (plan or "") if user_text is None else user_text
     compact_text = _normal(text)
     devices = registry.list()
-    explicit_text_board = next(
-        (
-            device.id
-            for device in devices
-            if any(
-                len(_normal(identity)) >= 4 and _normal(identity) in compact_text
-                for identity in (device.id, device.label, device.mcu, device.family)
-            )
-        ),
-        None,
-    )
+    mention_strength = max((_mention(device, compact_text)[0] for device in devices), default=0)
+    explicit_text_board = mention_strength > 0
     has_requirements = bool(
         explicit_component_board
         or explicit_text_board
@@ -278,6 +380,9 @@ def select_board_for_plan(
         or requirements["needs_analog"]
         or requirements["needs_pwm"]
         or requirements["framework"]
+        or hard["features"]
+        or hard["counts"]
+        or any(requirements.get(key) for key in ("low_power", "small", "performance", "beginner", "logic_voltage"))
     )
     if not has_requirements:
         current = registry.get(current_board_id) if current_board_id else None
@@ -309,7 +414,7 @@ def select_board_for_plan(
             current_board_id=current_board_id,
         )
         if explicit_component_board == device.id:
-            score += 20_000
+            score += 50_000
             reasons.insert(0, "This board was explicitly selected as the controller component.")
         ranked.append({
             "board": device.model_dump(),
@@ -319,11 +424,31 @@ def select_board_for_plan(
         })
     ranked.sort(key=lambda item: (-item["score"], item["board"]["id"]))
     candidates = ranked[:max(1, limit)]
+    pool_name = "registry"
+    if not explicit_component_board and not explicit_text_board:
+        # Default pool: hand-checked boards that meet every hard requirement.
+        pool = [item for item in ranked if item["board"]["id"] in CURATED_BOARDS and not profile_misses(item["board"]["id"], requirements)]
+        if pool:
+            for item in pool:
+                bonus, reasons = fit_score(item["board"]["id"], requirements)
+                item["score"] += 600 + bonus
+                item["reasons"] = [*item["reasons"], *reasons]
+                item["tradeoff"] = tradeoff_line(item["board"]["id"])
+            pool.sort(key=lambda item: (-item["score"], item["board"]["id"]))
+            candidates = pool[:max(1, limit)]
+            pool_name = "curated"
     selected = candidates[0] if candidates else None
     confidence = "low"
     if selected:
         margin = selected["score"] - (candidates[1]["score"] if len(candidates) > 1 else 0)
         confidence = "high" if explicit_component_board or selected["score"] >= 9_000 else "medium" if margin >= 150 else "low"
+        if pool_name == "curated":
+            # Distinguishing evidence: hard needs, counts and preferences.
+            signals = (
+                len(hard["features"]) + len(hard["counts"]) + bool(requirements.get("framework"))
+                + sum(bool(requirements.get(key)) for key in ("low_power", "small", "performance", "beginner", "logic_voltage"))
+            )
+            confidence = "medium" if signals >= 2 else "low"
     return {
         "selected_board_id": selected["board"]["id"] if selected else current_board_id,
         "selected": selected,
@@ -331,5 +456,12 @@ def select_board_for_plan(
         "requirements": requirements,
         "confidence": confidence,
         "registry_size": len(ranked),
+        "pool": pool_name,
         "source": "explicit" if explicit_component_board or explicit_text_board else "requirements",
+        # Set when the user's own words named the board, its MCU or its family.
+        "user_named": (
+            {_MENTION_BOARD: "board", _MENTION_MCU: "mcu", _MENTION_FAMILY: "family"}[mention_strength]
+            if user_text is not None and mention_strength and not explicit_component_board
+            else None
+        ),
     }

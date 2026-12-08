@@ -11,7 +11,7 @@ USER_COLUMNS = """u.id::text AS id, u.email, u.created_at, u.last_sign_in_at,
   COALESCE(u.raw_user_meta_data->>'full_name', u.raw_user_meta_data->>'name', split_part(u.email, '@', 1)) AS name,
   COALESCE(u.raw_user_meta_data->>'avatar_url', u.raw_user_meta_data->>'picture') AS avatar_url,
   up.company_name, up.phone_number, up.role, up.about, up.primary_use_case, up.company_size, up.referral_source,
-  up.project_limit_unlocked, up.willing_to_pay, up.project_limit_feedback, up.completed_at"""
+  up.project_limit_unlocked, up.premium_unlocked, up.willing_to_pay, up.project_limit_feedback, up.completed_at"""
 
 @router.get("/dashboard")
 def dashboard(_: dict = Depends(get_current_admin)):
@@ -27,7 +27,16 @@ def dashboard(_: dict = Depends(get_current_admin)):
           count(*) AS requests, COALESCE(sum(total_tokens),0) AS total_tokens
           FROM public.ai_usage WHERE created_at >= now() - interval '30 days'
           GROUP BY 1 ORDER BY 1""")).mappings().all()
-    return {**dict(totals), "usage_over_time": [dict(row) for row in usage]}
+        funnel = session.execute(text("""SELECT
+          count(DISTINCT user_id) FILTER (WHERE event_type = 'willingness_prompt_shown') AS asked,
+          count(DISTINCT user_id) FILTER (WHERE event_type = 'willingness_yes') AS yes_count,
+          count(DISTINCT user_id) FILTER (WHERE event_type = 'willingness_no') AS no_count
+          FROM public.product_events""")).mappings().one()
+    funnel_data = dict(funnel)
+    asked = int(funnel_data["asked"] or 0)
+    funnel_data["yes_percentage"] = round((int(funnel_data["yes_count"] or 0) / asked) * 100, 1) if asked else 0
+    funnel_data["no_percentage"] = round((int(funnel_data["no_count"] or 0) / asked) * 100, 1) if asked else 0
+    return {**dict(totals), "usage_over_time": [dict(row) for row in usage], "conversion_funnel": funnel_data}
 
 @router.get("/users")
 def users(_: dict = Depends(get_current_admin), search: str = "", page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100)):
@@ -75,6 +84,16 @@ def set_project_limit(user_id: str, unlocked: bool = Body(..., embed=True), _: d
         """), {"id": user_id, "unlocked": unlocked})
         session.commit()
     return {"user_id": user_id, "project_limit_unlocked": unlocked}
+
+@router.patch("/users/{user_id}/premium")
+def set_premium(user_id: str, unlocked: bool = Body(..., embed=True), _: dict = Depends(get_current_admin)):
+    with db_session() as session:
+        if not session.execute(text("SELECT 1 FROM auth.users WHERE id::text=:id"), {"id": user_id}).scalar():
+            raise HTTPException(status_code=404, detail="User not found")
+        session.execute(text("""INSERT INTO public.user_profiles (user_id, premium_unlocked, updated_at)
+          VALUES (:id, :unlocked, now()) ON CONFLICT (user_id) DO UPDATE SET premium_unlocked=EXCLUDED.premium_unlocked, updated_at=now()"""), {"id": user_id, "unlocked": unlocked})
+        session.commit()
+    return {"user_id": user_id, "premium_unlocked": unlocked}
 
 @router.get("/usage")
 def usage(_: dict = Depends(get_current_admin), days: int = Query(30, ge=1, le=365)):

@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 import re
 
+_log = logging.getLogger(__name__)
 _CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 # ---------------------------------------------------------------------------
 # 1. PARSE ERRORS + C-STYLE CALL PARSER
@@ -209,6 +211,60 @@ def build_tool_block(specs: list[ToolSpec]) -> str:
         sig = ", ".join(f"{n}:{t}" for n, t in spec.params)
         lines.append(f"  {spec.name}({sig})  // {spec.description}")
     return "\n".join(lines)
+
+
+_JSON_TYPES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}
+
+
+def tool_schemas(specs: list[ToolSpec]) -> list[dict]:
+    """OpenAI-style function declarations for providers with native tool calling."""
+    schemas = []
+    for spec in specs:
+        signature = inspect.signature(spec.func)
+        properties: dict[str, Any] = {}
+        required: list[str] = []
+        for pname, ptype in spec.params:
+            properties[pname] = {"type": _JSON_TYPES.get(ptype, "string")}
+            param = signature.parameters.get(pname)
+            if param is not None and param.default is inspect.Parameter.empty:
+                required.append(pname)
+        if spec.wants_body:
+            properties["body"] = {
+                "type": "string",
+                "description": "Exactly the text that would follow the CALL line: the fenced code or edit blocks this tool expects.",
+            }
+            required.append("body")
+        doc = (spec.func.__doc__ or spec.description).strip()
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": doc[:1000],
+                "parameters": {"type": "object", "properties": properties, "required": required},
+            },
+        })
+    return schemas
+
+
+def native_call(
+    raw: Any, specs_by_name: dict[str, ToolSpec]
+) -> tuple[str, str, dict[str, Any], str] | None:
+    """Use a provider's structured function call when it returned one."""
+    call = getattr(raw, "tool_call", None)
+    if not isinstance(call, dict) or not call.get("name"):
+        return None
+    name = str(call["name"])
+    if name not in specs_by_name:
+        raise ParseError(f"unknown tool: {name}")
+    arguments = dict(call.get("arguments") or {})
+    body = str(arguments.pop("body", "") or "")
+    spec = specs_by_name[name]
+    kwargs = {
+        pname: _cast(arguments[pname], ptype)
+        for pname, ptype in spec.params
+        if pname in arguments
+    }
+    return str(call.get("thought") or ""), name, kwargs, body if spec.wants_body else ""
 
 
 def parse_call(
@@ -404,6 +460,39 @@ def _context_status(
     return status
 
 
+COMPACT_KEEP_STEP_MESSAGES = 6  # the last three CALL / TOOL RESULT pairs
+
+
+def _summarize_steps(step_messages: list[dict]) -> list[str]:
+    """One line per dropped CALL / TOOL RESULT pair."""
+    lines: list[str] = []
+    call = ""
+    for message in step_messages:
+        content = str(message.get("content") or "")
+        if message.get("role") == "assistant":
+            found = re.search(r"^\s*CALL\s+(.+)$", content, flags=re.MULTILINE)
+            call = (found.group(1).strip() if found else content.strip().splitlines()[0] if content.strip() else "")[:140]
+        else:
+            result = content.removeprefix("TOOL RESULT:").strip().replace("\n", " ")
+            if len(result) > 160:
+                result = result[:157] + "..."
+            lines.append(f"- {call or '(no call)'} -> {result}")
+            call = ""
+    return lines
+
+
+def _compaction_summary(lines: list[str], changed_files: list[str], omitted_prior: int) -> str:
+    out = ["SUMMARY OF EARLIER STEPS (older tool results were removed to save context; re-read a file if you need its exact content):"]
+    if omitted_prior:
+        out.append(f"- {omitted_prior} earlier conversation messages omitted.")
+    out.extend(lines[-40:])
+    if len(lines) > 40:
+        out.insert(1, f"- ({len(lines) - 40} older steps not listed)")
+    if changed_files:
+        out.append("Files changed so far: " + ", ".join(changed_files[:30]))
+    return "\n".join(out)
+
+
 def _low_context_message(status: dict[str, Any]) -> str:
     percent = round(float(status.get("context_remaining_percent") or 0))
     return f"{percent}% context left. Please use another session."
@@ -538,12 +627,15 @@ async def run_phase(
     gateway_quota: dict[str, Any] = {}
     step = 0
     retry_count = 0
-    max_steps = max_steps or int(os.environ.get("AGENT_MAX_STEPS", "24"))
+    # Firmware generation can require several edits, build fixes, and tool
+    # inspections.  These are server safety defaults, not a short interactive
+    # deadline; deployments may still set stricter values through the env.
+    max_steps = max_steps or int(os.environ.get("AGENT_MAX_STEPS", "80"))
     max_retries = max_retries or int(os.environ.get("AGENT_MAX_RETRIES", "4"))
     max_duration_seconds = max_duration_seconds or float(
-        os.environ.get("AGENT_MAX_DURATION_SECONDS", "600")
+        os.environ.get("AGENT_MAX_DURATION_SECONDS", "5400")
     )
-    llm_timeout_seconds = float(os.environ.get("AGENT_LLM_TIMEOUT_SECONDS", "150"))
+    llm_timeout_seconds = float(os.environ.get("AGENT_LLM_TIMEOUT_SECONDS", "300"))
     started_at = time.monotonic()
 
     async def stop_for_local_budget(reason: str) -> AgentTrace:
@@ -552,6 +644,59 @@ async def run_phase(
         trace.messages = messages
         await emit({"type": "final", "text": reason})
         return trace
+
+    # Context compaction: when the window runs low, older tool steps are replaced
+    # by a short summary so a long firmware run can keep going instead of asking
+    # the user to start a new session. The original prompt is kept verbatim.
+    prompt_index = len(messages) - 1
+    original_prompt = str(messages[prompt_index].get("content") or "")
+    summary_lines: list[str] = []
+    omitted_prior = 0
+    compactions = 0
+    max_compactions = int(os.environ.get("AGENT_MAX_COMPACTIONS", "2"))
+
+    async def compact() -> bool:
+        nonlocal prompt_index, compactions, omitted_prior
+        if compactions >= max_compactions or context_window <= 0:
+            return False
+        prior = messages[1:prompt_index]
+        steps = messages[prompt_index + 1:]
+        keep_prior = prior[-4:] if len(prior) > 4 else prior
+        keep_steps = steps[-COMPACT_KEEP_STEP_MESSAGES:] if len(steps) > COMPACT_KEEP_STEP_MESSAGES else steps
+        dropped_steps = steps[: len(steps) - len(keep_steps)]
+        dropped_prior = len(prior) - len(keep_prior)
+        if not dropped_steps and not dropped_prior:
+            return False
+        omitted_prior += dropped_prior
+        summary_lines.extend(_summarize_steps(dropped_steps))
+        changed = sorted(
+            path for path in set(toolbox.files) | set(toolbox.baseline)
+            if (toolbox.files.get(path) or {}).get("content") != (toolbox.baseline.get(path) or {}).get("content")
+        )
+        summary = _compaction_summary(summary_lines, changed, omitted_prior)
+        prompt = {"role": "user", "content": f"{original_prompt}\n\n{summary}"}
+        messages[:] = [messages[0], *keep_prior, prompt, *keep_steps]
+        prompt_index = 1 + len(keep_prior)
+        compactions += 1
+        used = estimate_message_tokens(messages)
+        trace.context_usage = _context_status(
+            provider=provider,
+            model=model,
+            context_window=context_window,
+            context_used_tokens=used,
+            total_input_tokens=total_input_tokens,
+            total_output_tokens=total_output_tokens,
+            last_input_tokens=used,
+            last_output_tokens=0,
+            estimated=True,
+            warning_percent=context_warning_percent,
+            quota=gateway_quota,
+        )
+        note = "Context was getting full, so older steps were summarised to keep going."
+        trace.log_note(note)
+        await emit({"type": "note", "message": note})
+        await emit({"type": "context", **trace.context_usage})
+        return not trace.context_usage["low"]
 
     if context_window > 0:
         initial_tokens = estimate_message_tokens(messages)
@@ -569,7 +714,7 @@ async def run_phase(
             quota=gateway_quota,
         )
         await emit({"type": "context", **trace.context_usage})
-        if trace.context_usage["low"]:
+        if trace.context_usage["low"] and not await compact():
             trace.status = "context_low"
             trace.final = _low_context_message(trace.context_usage)
             await emit({"type": "final", "text": trace.final})
@@ -601,7 +746,7 @@ async def run_phase(
                 quota=gateway_quota,
             )
             await emit({"type": "context", **trace.context_usage})
-            if trace.context_usage["low"]:
+            if trace.context_usage["low"] and not await compact():
                 trace.status = "context_low"
                 trace.final = _low_context_message(trace.context_usage)
                 await emit({"type": "final", "text": trace.final})
@@ -612,7 +757,7 @@ async def run_phase(
                 complete_fn(messages),
                 timeout=max(1.0, min(llm_timeout_seconds, remaining)),
             )
-            print("RAW LLM OUTPUT:", repr(raw))
+            _log.debug("agent model output: %r", raw)
         except TimeoutError:
             retry_count += 1
             if retry_count > max_retries:
@@ -625,8 +770,18 @@ async def run_phase(
             })
             continue
         except Exception as e:
-            print("LLM CALL FAILED:", repr(e))
-            import traceback; traceback.print_exc()
+            # An overloaded or briefly unreachable model should not throw away
+            # a long run: wait and try the same step again a few times.
+            if getattr(e, "retryable", False) and not getattr(e, "quota_exhausted", False):
+                retry_count += 1
+                if retry_count <= max_retries:
+                    await emit({
+                        "type": "note",
+                        "message": f"The model is busy ({e}); retrying {retry_count}/{max_retries}.",
+                    })
+                    await asyncio.sleep(min(30.0, 5.0 * retry_count))
+                    continue
+            _log.warning("agent model call failed: %r", e)
             raise
 
         usage = getattr(raw, "usage", {}) or {}
@@ -660,7 +815,7 @@ async def run_phase(
             await emit({"type": "context", **trace.context_usage})
         
         try:
-            parsed = parse_call(raw, specs_by_name)
+            parsed = native_call(raw, specs_by_name) or parse_call(raw, specs_by_name)
         except ParseError as exc:
             retry_count += 1
             if retry_count > max_retries:
@@ -818,7 +973,7 @@ async def run_phase(
                 quota=gateway_quota,
             )
             await emit({"type": "context", **trace.context_usage})
-            if trace.context_usage["low"]:
+            if trace.context_usage["low"] and not await compact():
                 trace.status = "context_low"
                 trace.final = _low_context_message(trace.context_usage)
                 trace.log_note(trace.final)

@@ -476,7 +476,7 @@ def test_auto_approve_covers_plans_and_builds_but_never_flash(monkeypatch):
     monkeypatch.setattr(
         hardware,
         "build_project",
-        lambda project_id: (
+        lambda project_id, workspace=None: (
             build_calls.append(project_id)
             or SimpleNamespace(
                 output="ok",
@@ -488,6 +488,7 @@ def test_auto_approve_covers_plans_and_builds_but_never_flash(monkeypatch):
         ),
     )
 
+    monkeypatch.setattr(hardware, "prepare_shadow_workspace", lambda project_id, staged: Path("."))
     tb.auto_approve = True
     assert "auto-approved" in tb.propose_plan("1. Edit firmware")
     assert "Build SUCCESS" in tb.build()
@@ -519,7 +520,7 @@ def test_flash_runs_only_after_matching_user_prompt(monkeypatch):
     monkeypatch.setattr(
         hardware,
         "flash_project",
-        lambda project_id: (
+        lambda project_id, probe=None: (
             flash_calls.append(project_id)
             or SimpleNamespace(flashed=True, output="ok", reason="", returncode=0)
         ),
@@ -599,3 +600,176 @@ def test_git_tools_with_gitmanager(tmp_path, monkeypatch):
     show_output = tb.git_show("HEAD")
     assert "Update main return value" in show_output
     assert "+int main() { return 1; }" in show_output
+
+
+def test_busy_model_is_retried_instead_of_ending_the_run(monkeypatch):
+    """A 503-style 'model busy' error waits and retries the same step."""
+    run_phase, CodingToolbox = _import_agent()
+    import agent.parser as parser_module
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(parser_module.asyncio, "sleep", no_sleep)
+    tb = _toolbox(CodingToolbox)
+
+    class Busy(Exception):
+        retryable = True
+        quota_exhausted = False
+
+    calls = {"n": 0}
+
+    async def flaky(messages):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise Busy("Gemini returned HTTP 503")
+        return "All done."
+
+    events: list[dict] = []
+
+    async def on_event(ev):
+        events.append(ev)
+
+    trace = asyncio.run(run_phase(
+        phase="coding", system_prompt="sys", user_prompt="usr",
+        toolbox=tb, complete_fn=flaky, on_event=on_event,
+    ))
+
+    assert trace.final == "All done."
+    assert calls["n"] == 3
+    assert sum(1 for e in events if e["type"] == "note" and "retrying" in e["message"]) == 2
+
+
+def test_quota_errors_are_not_retried_by_the_agent_loop():
+    run_phase, CodingToolbox = _import_agent()
+    tb = _toolbox(CodingToolbox)
+
+    class Quota(Exception):
+        retryable = False
+        quota_exhausted = True
+
+    async def out_of_quota(messages):
+        raise Quota("quota used up")
+
+    with pytest.raises(Quota):
+        asyncio.run(run_phase(phase="coding", system_prompt="sys", user_prompt="usr", toolbox=tb, complete_fn=out_of_quota))
+
+
+def test_low_context_summarises_old_steps_and_keeps_going():
+    """A long run in a small window compacts old steps instead of stopping."""
+    run_phase, CodingToolbox = _import_agent()
+    tb = _toolbox(CodingToolbox)
+    filler = "checking the configuration carefully " * 12
+    responses = [f"THINK: {filler} step {i}\nCALL read_project_config()" for i in range(12)]
+    seen_prompts: list[list[dict]] = []
+
+    replies = iter(responses)
+
+    async def complete_fn(messages):
+        seen_prompts.append([dict(m) for m in messages])
+        try:
+            return next(replies)
+        except StopIteration:
+            return "All done."
+
+    events: list[dict] = []
+
+    async def on_event(ev):
+        events.append(ev)
+
+    trace = asyncio.run(run_phase(
+        phase="coding",
+        system_prompt="sys",
+        user_prompt="Write the firmware",
+        toolbox=tb,
+        complete_fn=complete_fn,
+        on_event=on_event,
+        provider="test",
+        model="test",
+        context_window=1200,
+    ))
+
+    notes = [e for e in events if e["type"] == "note" and "summarised" in e["message"]]
+    assert notes, "expected at least one compaction"
+    assert trace.status == "completed"
+    assert trace.final == "All done."
+    last = seen_prompts[-1]
+    prompt = next(m for m in last if m["role"] == "user" and m["content"].startswith("Write the firmware"))
+    assert "SUMMARY OF EARLIER STEPS" in prompt["content"]
+    assert "read_project_config()" in prompt["content"]
+    assert last[0] == {"role": "system", "content": "sys"}
+
+
+def test_low_context_still_stops_when_nothing_can_be_summarised():
+    run_phase, CodingToolbox = _import_agent()
+    tb = _toolbox(CodingToolbox)
+    trace = asyncio.run(run_phase(
+        phase="coding",
+        system_prompt="s" * 4000,
+        user_prompt="usr",
+        toolbox=tb,
+        complete_fn=_fake_llm_factory([]),
+        context_window=1000,
+    ))
+    assert trace.status == "context_low"
+
+
+def test_native_tool_call_runs_without_text_parsing():
+    """A structured function call from the provider drives the tool directly."""
+    run_phase, CodingToolbox = _import_agent()
+    from agent.parser import tool_schemas
+    tb = _toolbox(CodingToolbox)
+
+    class Native(str):
+        def __new__(cls, text, call):
+            obj = super().__new__(cls, text)
+            obj.tool_call = call
+            return obj
+
+    replies = iter([
+        # The text is deliberately unparsable: only the structured call is used.
+        Native("(native call)", {"name": "write_file", "thought": "write it",
+                                 "arguments": {"path": "src/main.c", "body": "```c\nint main(void){return 0;}\n```"}}),
+    ])
+
+    async def complete_fn(messages):
+        return next(replies, "Done.")
+
+    events = []
+
+    async def on_event(ev):
+        events.append(ev)
+
+    trace = asyncio.run(run_phase(
+        phase="coding", system_prompt="sys", user_prompt="usr",
+        toolbox=tb, complete_fn=complete_fn, on_event=on_event,
+    ))
+    assert trace.final == "Done."
+    assert "int main(void)" in tb.files["src/main.c"]["content"]
+    assert any(e["type"] == "proposal" and e["path"] == "src/main.c" for e in events)
+    assert any(e["type"] == "think" and e["text"] == "write it" for e in events)
+
+    schemas = {s["function"]["name"]: s["function"] for s in tool_schemas(tb.specs())}
+    assert "body" in schemas["write_file"]["parameters"]["required"]
+    assert schemas["write_file"]["parameters"]["properties"]["path"]["type"] == "string"
+
+
+def test_native_call_to_unknown_tool_is_a_parse_error():
+    run_phase, CodingToolbox = _import_agent()
+    tb = _toolbox(CodingToolbox)
+
+    class Native(str):
+        def __new__(cls, text, call):
+            obj = super().__new__(cls, text)
+            obj.tool_call = call
+            return obj
+
+    replies = iter([Native("x", {"name": "rm_rf", "arguments": {}})])
+
+    async def complete_fn(messages):
+        return next(replies, "Done.")
+
+    trace = asyncio.run(run_phase(phase="coding", system_prompt="sys", user_prompt="usr",
+                                  toolbox=tb, complete_fn=complete_fn))
+    assert trace.final == "Done."
+    assert any(s.get("call") == "parse_error" and "unknown tool" in s.get("result", "") for s in trace.steps)

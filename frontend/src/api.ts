@@ -5,6 +5,15 @@ const DEFAULT_BACKEND_URL = import.meta.env.DEV
   : window.location.origin;
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || DEFAULT_BACKEND_URL;
 
+/** Debug probe chosen in Target settings (saved by the store), sent with agent runs. */
+function selectedProbe(): string | null {
+  try {
+    return JSON.parse(localStorage.getItem("selectedProbe") || "null");
+  } catch {
+    return null;
+  }
+}
+
 // Build/flash/debug/device-detect need a process with real USB/serial access
 // to the customer's board — the cloud backend (Render, etc.) never has that.
 // Those calls go to a separate, user-configurable "local agent" URL instead:
@@ -205,24 +214,25 @@ export const api = {
   },
 
   async deleteProject(id: string) {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    const { error } = await supabase
-      .from("projects")
-      .delete()
-      .eq("id", Number(id));
-    if (error) throw error;
+    // Use the backend endpoint (it verifies ownership and removes the
+    // project's files). A direct Supabase delete can be filtered out by
+    // row-level security without returning an error, leaving the row behind.
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects/${id}`, {
+      method: "DELETE",
+      headers: {},
+    });
+    if (!res.ok) throw new Error(await responseError(res));
     return true;
   },
 
   async renameProject(id: string, name: string) {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    const { data, error } = await supabase
-      .from("projects")
-      .update({ name: name.trim(), updated_at: new Date().toISOString() })
-      .eq("id", Number(id))
-      .select("id,name,description,path,board_id,created_at,updated_at")
-      .single();
-    if (error) throw error;
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    const data = await res.json();
     return { ...data, id: String(data.id) };
   },
 
@@ -475,6 +485,7 @@ export const api = {
           build_output: buildOutput,
           auto_approve: autoApprove,
           agent_run_id: agentRunId,
+          probe: selectedProbe(),
         }),
       },
     );
@@ -674,12 +685,77 @@ export const api = {
     }
   },
 
-  async flashProject() {
+  // ── Live serial monitor (local hardware backend, like flashing) ──────────
+  async serialPorts(): Promise<{ ports: { port: string; description: string; hwid: string }[]; open: Record<string, number>; baud_rates: number[] }> {
+    const res = await authenticatedFetch(`${HARDWARE_URL}/api/serial/ports`, { method: "GET", headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+
+  async serialOpen(port: string, baud: number) {
+    const res = await authenticatedFetch(`${HARDWARE_URL}/api/serial/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port, baud }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+
+  async serialClose(port: string) {
+    const res = await authenticatedFetch(`${HARDWARE_URL}/api/serial/close`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+
+  async serialSend(port: string, data: string, lineEnding: "none" | "lf" | "cr" | "crlf") {
+    const res = await authenticatedFetch(`${HARDWARE_URL}/api/serial/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port, data, line_ending: lineEnding }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+
+  /** SSE of {type:"line", seq, text, t} and {type:"status", state, text}. Resolves when the stream ends. */
+  async streamSerial(port: string, afterSeq: number, onEvent: (event: any) => void, signal?: AbortSignal) {
+    const url = `${HARDWARE_URL}/api/serial/stream?port=${encodeURIComponent(port)}&after_seq=${afterSeq}`;
+    const res = await authenticatedFetch(url, { method: "GET", headers: {}, signal });
+    if (!res.ok || !res.body) throw new Error(await responseError(res));
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sep: number;
+      while ((sep = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        const line = frame.split("\n").find((l) => l.startsWith("data:"));
+        if (!line) continue;
+        try {
+          onEvent(JSON.parse(line.slice(5).trim()));
+        } catch {
+          /* ignore a malformed frame */
+        }
+      }
+    }
+  },
+
+  async flashProject(probe?: string | null) {
     const res = await authenticatedFetch(
       `${HARDWARE_URL}/api/projects/${activeProjectId}/flash`,
       {
         method: "POST",
-        headers: {},
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ probe: probe || null }),
       },
     );
     if (!res.ok) throw new Error(await res.text());
@@ -718,6 +794,7 @@ export const api = {
           build_output: buildOutput,
           auto_approve: autoApprove,
           agent_run_id: agentRunId,
+          probe: selectedProbe(),
         }),
         signal,
       },
@@ -1027,6 +1104,12 @@ export const api = {
       return res.json();
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
+        if (expectedStage !== "final_review") {
+          throw new Error(
+            `Confirmation timed out after ${Math.round(timeoutMs / 1000)}s. The latest workflow state has been ` +
+              "reloaded; check whether it already advanced before retrying.",
+          );
+        }
         throw new Error(
           `Confirmation timed out after ${Math.round(timeoutMs / 1000)}s — this step installs PlatformIO ` +
             "libraries and can be slow on first run. The latest workflow state has been reloaded; check " +
@@ -1127,7 +1210,7 @@ export const api = {
 
   // ── Debug API ──────────────────────────────────────────────────────────────
 
-  async startDebug(projectId: string, board: string) {
+  async startDebug(projectId: string, board: string, probe?: string | null) {
     if (!board) {
       throw new Error("No STM32 board selected");
     }
@@ -1139,7 +1222,7 @@ export const api = {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ board }),
+        body: JSON.stringify({ board, probe: probe || null }),
       },
     );
 
@@ -1321,12 +1404,46 @@ export const api = {
     if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },
+  async getActionModeAllowance() {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/action-mode-allowance`, { headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+  async saveWillingnessResponse(willingToPay: boolean) {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/willingness-response?willing_to_pay=${willingToPay}`, { method: "POST", headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+  async saveResearchWillingnessResponse(projectId: string, willingToPay: boolean) {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects/${projectId}/research/willingness-response`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ willing_to_pay: willingToPay }),
+    });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+  async recordWillingnessPromptShown() {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/willingness-prompt-shown`, { method: "POST", headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+  async continueResearchToAction(projectId: string) {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects/${projectId}/research/continue-to-action`, { method: "POST", headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
   async setAdminProjectLimit(userId: string, unlocked: boolean) {
     const res = await authenticatedFetch(`${BACKEND_URL}/api/admin/users/${encodeURIComponent(userId)}/project-limit`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ unlocked }),
     });
+    if (!res.ok) throw new Error(await responseError(res));
+    return res.json();
+  },
+  async setAdminPremium(userId: string, unlocked: boolean) {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/admin/users/${encodeURIComponent(userId)}/premium`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ unlocked }) });
     if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },

@@ -8,7 +8,6 @@
     ChevronRight,
     ChevronDown,
     RotateCcw,
-    ExternalLink,
     Cpu,
     Zap,
     Clock,
@@ -21,8 +20,6 @@
 
   export let selectedBoard: string;
   export let onClose: () => void;
-  export let isDetached: boolean;
-  export let onDetach: () => void;
   export let onFilesGenerated: (
     files: { path: string; content: string }[],
   ) => void = () => {};
@@ -204,9 +201,7 @@
     gpio: {
       name: "GPIO",
       enabled: true,
-      mode: "Output Push Pull",
-      speed: "High",
-      pullResistor: "No pull-up/down",
+      mode: "Board default pins",
     },
     usart1: {
       name: "USART1",
@@ -248,7 +243,6 @@
       params: {
         SpeedMode: "Standard (100 kHz)",
         OwnAddress: "0x00",
-        DualAddress: "Disabled",
       },
     },
     tim1: {
@@ -256,7 +250,7 @@
       enabled: false,
       mode: "PWM Generation",
       params: {
-        Prescaler: "83",
+        Prescaler: "auto",
         CounterPeriod: "999",
         ClockDivision: "No Division",
       },
@@ -265,24 +259,94 @@
       name: "TIM2",
       enabled: false,
       mode: "Up Counter",
-      params: { Prescaler: "83", CounterPeriod: "999" },
+      params: { Prescaler: "auto", CounterPeriod: "999" },
     },
     adc1: {
       name: "ADC1",
       enabled: false,
       mode: "Independent Mode",
-      params: {
-        Resolution: "12 bits",
-        DataAlignment: "Right",
-        Channels: "IN0",
-      },
     },
     rcc: {
       name: "RCC",
       enabled: true,
-      mode: "Crystal/Ceramic Resonator",
-      params: { HSE: "8 MHz", LSE: "32.768 kHz", SYSCLK: "72 MHz" },
+      mode: "Board clock tree",
     },
+  };
+
+  // What the backend really generates for this board: which peripherals,
+  // which modes and which settings it applies (GET /api/generate-hal/capabilities).
+  type Capabilities = {
+    framework: string;
+    chip_data: boolean;
+    pins: boolean;
+    reason?: string;
+    peripherals: Record<string, { params: string[]; modes: string[] }>;
+  };
+  let caps: Capabilities | null = null;
+  let capsError = "";
+  let capsBoard = "";
+
+  async function loadCapabilities(board: string) {
+    capsBoard = board;
+    caps = null;
+    capsError = "";
+    if (!board) return;
+    try {
+      const res = await authenticatedFetch(`/api/generate-hal/capabilities?board=${encodeURIComponent(board)}`);
+      if (!res.ok) throw new Error(`Server error ${res.status}`);
+      const data: Capabilities = await res.json();
+      if (capsBoard !== board) return;
+      caps = data;
+      for (const id of Object.keys(data.peripherals)) ensureConfig(id);
+      peripheralConfigs = { ...peripheralConfigs };
+      if (!data.peripherals[selectedPeripheral]) selectedPeripheral = Object.keys(data.peripherals)[0] ?? "gpio";
+    } catch (e: any) {
+      if (capsBoard === board) capsError = e?.message || "Could not load what this board supports.";
+    }
+  }
+  $: if (selectedBoard !== capsBoard) loadCapabilities(selectedBoard);
+
+  // Starting values for every setting the generator understands.
+  const DEFAULT_PARAMS: Record<string, string> = {
+    BaudRate: "115200", WordLength: "8 Bits", StopBits: "1", Parity: "None",
+    CPOL: "Low", CPHA: "1 Edge", DataSize: "8 Bits",
+    SpeedMode: "Standard (100 kHz)", OwnAddress: "0x00",
+    CounterPeriod: "999", ClockDivision: "No Division",
+    TickFreq: "1 kHz", Priority: "0", Debug: "Serial Wire", OutputBuffer: "Enabled",
+  };
+
+  function ensureConfig(id: string) {
+    const spec = caps?.peripherals[id];
+    const cfg = peripheralConfigs[id] ?? { name: id.toUpperCase(), enabled: false, mode: "" };
+    if (spec?.modes.length && !spec.modes.includes(cfg.mode)) cfg.mode = spec.modes[0];
+    const params: Record<string, string> = {};
+    for (const key of spec?.params ?? []) {
+      params[key] = cfg.params?.[key] ?? (key === "Prescaler" ? (id.startsWith("tim") ? "auto" : "8") : DEFAULT_PARAMS[key] ?? "");
+    }
+    cfg.params = params;
+    peripheralConfigs[id] = cfg;
+  }
+
+  const PARAM_OPTIONS: Record<string, string[]> = {
+    WordLength: ["8 Bits", "9 Bits"],
+    StopBits: ["1", "2"],
+    Parity: ["None", "Even", "Odd"],
+    CPOL: ["Low", "High"],
+    CPHA: ["1 Edge", "2 Edge"],
+    DataSize: ["8 Bits", "16 Bits"],
+    SpeedMode: ["Standard (100 kHz)", "Fast (400 kHz)"],
+    ClockDivision: ["No Division", "Division by 2", "Division by 4"],
+    TickFreq: ["1 kHz", "100 Hz", "10 Hz"],
+    Debug: ["Serial Wire", "JTAG (5 pins)"],
+    OutputBuffer: ["Enabled", "Disabled"],
+    Prescaler: [],
+  };
+  const PARAM_HINTS: Record<string, string> = {
+    Priority: "SysTick interrupt priority, 0 (highest) – 15",
+    BaudRate: "Bits per second, e.g. 9600 or 115200",
+    Prescaler: "SPI: 2, 4, 8 … 256. Timer: 0–65535, or auto for a 1 MHz tick",
+    CounterPeriod: "Timer reload value, 1–65535",
+    OwnAddress: "7-bit address, only used in slave mode",
   };
 
   function formatByteSize(bytes: number | undefined | null) {
@@ -297,30 +361,18 @@
   }
 
   $: boardMeta = $workspaceStore.selectedBoardInfo;
+  // Real board data first, then the small built-in table; never another
+  // chip's numbers.
+  $: knownSpecs = BOARD_SPECS[selectedBoard];
   $: specs = {
-    flash: boardMeta?.flash_bytes
-      ? formatByteSize(boardMeta.flash_bytes)
-      : (BOARD_SPECS[selectedBoard]?.flash ?? BOARD_SPECS["STM32F103"].flash),
-    ram: boardMeta?.ram_bytes
-      ? formatByteSize(boardMeta.ram_bytes)
-      : (BOARD_SPECS[selectedBoard]?.ram ?? BOARD_SPECS["STM32F103"].ram),
-    speed: boardMeta?.f_cpu_hz
-      ? `${Math.round(boardMeta.f_cpu_hz / 1_000_000)} MHz`
-      : (BOARD_SPECS[selectedBoard]?.speed ?? BOARD_SPECS["STM32F103"].speed),
-    core:
-      boardMeta?.core ??
-      BOARD_SPECS[selectedBoard]?.core ??
-      BOARD_SPECS["STM32F103"].core,
-    pins:
-      boardMeta?.full_pinout?.length ??
-      boardMeta?.package_pins ??
-      BOARD_SPECS[selectedBoard]?.pins ??
-      BOARD_SPECS["STM32F103"].pins,
+    flash: boardMeta?.flash_bytes ? formatByteSize(boardMeta.flash_bytes) : (knownSpecs?.flash ?? "Unknown"),
+    ram: boardMeta?.ram_bytes ? formatByteSize(boardMeta.ram_bytes) : (knownSpecs?.ram ?? "Unknown"),
+    speed: boardMeta?.f_cpu_hz ? `${Math.round(boardMeta.f_cpu_hz / 1_000_000)} MHz` : (knownSpecs?.speed ?? "Unknown"),
+    core: boardMeta?.core ?? knownSpecs?.core ?? "Unknown",
+    pins: boardMeta?.full_pinout?.length ?? boardMeta?.package_pins ?? knownSpecs?.pins ?? "Unknown",
     package: boardMeta?.full_pinout?.length
-      ? (LQFP_PACKAGE_NAMES[boardMeta.full_pinout.length] ??
-        `${boardMeta.full_pinout.length}-pin`)
-      : (BOARD_SPECS[selectedBoard]?.package ??
-        BOARD_SPECS["STM32F103"].package),
+      ? (LQFP_PACKAGE_NAMES[boardMeta.full_pinout.length] ?? `${boardMeta.full_pinout.length}-pin`)
+      : (knownSpecs?.package ?? "Unknown"),
   };
   $: boardDisplayLabel = boardMeta?.label || selectedBoard || "Selected board";
   $: boardModel = boardMeta?.mcu || selectedBoard || "STM32";
@@ -525,8 +577,8 @@
     STM32WL: { source: "MSI (4 MHz)", pll: "PLL-derived SYSCLK" },
   };
   $: familyClock = FAMILY_CLOCK[boardMeta?.family ?? ""] ?? {
-    source: "HSE (8 MHz)",
-    pll: "PLL (family-specific — see generated code)",
+    source: "Unknown for this board",
+    pll: "See the generated src/hal/rcc_init.c",
   };
   $: clockTreeRows = [
     {
@@ -557,6 +609,16 @@
     expandedCategories = new Set(expandedCategories);
   }
 
+  const DEFAULT_PERIPHERALS = JSON.stringify(peripheralConfigs);
+
+  function resetConfiguration() {
+    if (!confirm("Reset all peripheral settings and pin edits to the board defaults?")) return;
+    peripheralConfigs = JSON.parse(DEFAULT_PERIPHERALS);
+    actions.resetPins();
+    generateError = null;
+    generateSuccess = false;
+  }
+
   function togglePeripheral(id: string) {
     peripheralConfigs[id].enabled = !peripheralConfigs[id].enabled;
     peripheralConfigs = { ...peripheralConfigs };
@@ -582,21 +644,17 @@
       meta?.signals
         ?.map((signal: any) => ({ name: signal.name, af: signal.af ?? "-" }))
         ?.filter((signal: any) => signal.name && signal.name !== "GPIO") ?? [];
-    return signals.length
-      ? signals
-      : [
-          { name: "SPI1_SCK", af: "AF5" },
-          { name: "SPI1_MISO", af: "AF5" },
-          { name: "SPI1_MOSI", af: "AF5" },
-          { name: "USART2_TX", af: "AF7" },
-          { name: "USART2_RX", af: "AF7" },
-          { name: "I2C1_SCL", af: "AF4" },
-          { name: "I2C1_SDA", af: "AF4" },
-        ];
+    // No guessed list: without pin metadata we don't know which
+    // alternate functions this pin really has.
+    return signals;
   }
 
   // Interactive Pin Editor
   function openPinEditor(pin: PinConfig) {
+    if (caps && !caps.pins) {
+      generateError = "Pin edits only apply to STM32 HAL projects; this board's code uses its framework's pin functions.";
+      return;
+    }
     editingPin = pin;
     pinLabel = pin.label;
     pinMode = pin.mode;
@@ -632,13 +690,11 @@
       enabled: pinEnabled,
     });
 
-    // Also toggle peripheral state based on pinout change
-    if (pinSignal.startsWith("SPI1") && pinEnabled) {
-      peripheralConfigs.spi1.enabled = true;
-    } else if (pinSignal.startsWith("USART2") && pinEnabled) {
-      peripheralConfigs.usart2.enabled = true;
-    } else if (pinSignal.startsWith("I2C1") && pinEnabled) {
-      peripheralConfigs.i2c1.enabled = true;
+    // A pin given a UART/SPI/I2C signal switches that peripheral on.
+    const bus = /^(USART\d|SPI\d|I2C\d)_/.exec(pinSignal)?.[1]?.toLowerCase();
+    if (bus && pinEnabled && caps?.peripherals[bus]) {
+      ensureConfig(bus);
+      peripheralConfigs[bus].enabled = true;
     }
     peripheralConfigs = { ...peripheralConfigs };
 
@@ -658,16 +714,17 @@
     return "var(--accent-success-hover)";
   }
 
+  // Only peripherals the generator really produces for this board are listed.
   $: filteredCategories = CATEGORIES.map((cat) => ({
     ...cat,
-    children: searchQuery
-      ? cat.children.filter(
-          (c) =>
-            c.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            c.description.toLowerCase().includes(searchQuery.toLowerCase()),
-        )
-      : cat.children,
-  })).filter((cat) => !searchQuery || cat.children.length > 0);
+    children: cat.children.filter(
+      (c) =>
+        !!caps?.peripherals[c.id] &&
+        (!searchQuery ||
+          c.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          c.description.toLowerCase().includes(searchQuery.toLowerCase())),
+    ),
+  })).filter((cat) => cat.children.length > 0);
 
   $: selectedConfig = peripheralConfigs[selectedPeripheral] ?? {
     name: selectedPeripheral.toUpperCase(),
@@ -697,7 +754,7 @@
 
   async function generateHALCode() {
     const enabledPeripherals = Object.entries(peripheralConfigs)
-      .filter(([, cfg]) => cfg.enabled)
+      .filter(([id, cfg]) => cfg.enabled && !!caps?.peripherals[id])
       .map(([id, cfg]) => ({
         id,
         label: cfg.name,
@@ -730,6 +787,9 @@
           project_id: projectId,
           board: selectedBoard,
           peripherals: enabledPeripherals,
+          pins: $workspaceStore.pins
+            .filter((p) => p.edited && p.enabled)
+            .map(({ pin, signal, mode, pull, speed, label }) => ({ pin, signal, mode, pull, speed, label })),
         }),
       });
 
@@ -772,18 +832,7 @@
       <span class="ec-board-chip">{boardDisplayLabel}</span>
     </div>
     <div class="ec-header-actions">
-      <button
-        class="ec-icon-btn"
-        onclick={onDetach}
-        title={isDetached ? "Dock panel" : "Detach panel"}
-      >
-        {#if isDetached}
-          <Zap size={12} />
-        {:else}
-          <ExternalLink size={12} />
-        {/if}
-      </button>
-      <button class="ec-icon-btn" title="Reset configuration">
+      <button class="ec-icon-btn" title="Reset peripherals and pin edits to the defaults" onclick={resetConfiguration}>
         <RotateCcw size={12} />
       </button>
       <button class="ec-icon-btn ec-close-btn" onclick={onClose} title="Close">
@@ -1032,6 +1081,8 @@
               id={makeFieldId(row.label)}
               class="ec-param-input"
               value={row.value}
+              readonly
+              title="Read-only — set by the board's clock template"
             />
           </div>
         {/each}
@@ -1060,6 +1111,13 @@
         </div>
 
         <div class="ec-cat-list">
+          {#if capsError}
+            <div class="ec-disabled-msg">{capsError}</div>
+          {:else if !caps}
+            <div class="ec-disabled-msg">{selectedBoard ? "Loading what this board supports…" : "Pick a board first."}</div>
+          {:else if !Object.keys(caps.peripherals).length}
+            <div class="ec-disabled-msg">{caps.reason || "Code generation isn't available for this board."}</div>
+          {/if}
           {#each filteredCategories as cat}
             <div class="ec-cat-group">
               <button
@@ -1259,85 +1317,58 @@
                       e.currentTarget.value,
                     )}
                 >
-                  <option value={selectedConfig.mode ?? ""}
-                    >{selectedConfig.mode ?? "Default Mode"}</option
-                  >
-                  <option value="Disabled">Disabled</option>
+                  {#each caps?.peripherals[selectedPeripheral]?.modes?.length ? caps.peripherals[selectedPeripheral].modes : [selectedConfig.mode || "Default"] as m}
+                    <option value={m}>{m}</option>
+                  {/each}
                 </select>
               </div>
 
-              {#if selectedConfig.speed}
-                <div class="ec-param-row">
-                  <label
-                    class="ec-param-label"
-                    for={makeFieldId("GPIO Pin Speed")}>GPIO Pin Speed</label
-                  >
-                  <select
-                    id={makeFieldId("GPIO Pin Speed")}
-                    class="ec-param-select"
-                    value={selectedConfig.speed}
-                    onchange={(e) =>
-                      updateParam(
-                        selectedPeripheral,
-                        "speed",
-                        e.currentTarget.value,
-                      )}
-                  >
-                    {#each ["Low", "Medium", "High", "Very High"] as s}
-                      <option value={s}>{s}</option>
-                    {/each}
-                  </select>
-                </div>
-              {/if}
-
-              {#if selectedConfig.pullResistor}
-                <div class="ec-param-row">
-                  <label
-                    class="ec-param-label"
-                    for={makeFieldId("Internal Resistor")}
-                    >Internal Resistor</label
-                  >
-                  <select
-                    id={makeFieldId("Internal Resistor")}
-                    class="ec-param-select"
-                    value={selectedConfig.pullResistor}
-                    onchange={(e) =>
-                      updateParam(
-                        selectedPeripheral,
-                        "pullResistor",
-                        e.currentTarget.value,
-                      )}
-                  >
-                    {#each ["No pull-up/down", "Pull-up", "Pull-down"] as p}
-                      <option value={p}>{p}</option>
-                    {/each}
-                  </select>
-                </div>
-              {/if}
-
               {#if selectedConfig.params}
-                {#each Object.entries(selectedConfig.params) as [key, val]}
+                {#each (caps?.peripherals[selectedPeripheral]?.params ?? []).map((k) => [k, selectedConfig.params[k] ?? ""]) as [key, val]}
                   <div class="ec-param-row">
                     <label class="ec-param-label" for={makeFieldId(key)}
                       >{key}</label
                     >
-                    <input
-                      id={makeFieldId(key)}
-                      class="ec-param-input"
-                      value={val}
-                      onchange={(e) =>
-                        updateParam(
-                          selectedPeripheral,
-                          key,
-                          e.currentTarget.value,
-                        )}
-                    />
+                    {#if PARAM_OPTIONS[key]?.length}
+                      <select
+                        id={makeFieldId(key)}
+                        class="ec-param-select"
+                        value={val}
+                        onchange={(e) => updateParam(selectedPeripheral, key, e.currentTarget.value)}
+                      >
+                        {#each PARAM_OPTIONS[key] as o}<option value={o}>{o}</option>{/each}
+                      </select>
+                    {:else}
+                      <input
+                        id={makeFieldId(key)}
+                        class="ec-param-input"
+                        value={val}
+                        title={PARAM_HINTS[key] ?? ""}
+                        onchange={(e) =>
+                          updateParam(
+                            selectedPeripheral,
+                            key,
+                            e.currentTarget.value,
+                          )}
+                      />
+                    {/if}
                   </div>
                 {/each}
               {/if}
 
               <div class="ec-detail-badge">
                 ✓ {selectedConfig.name} hardware initialization code will be auto-generated.
+                {#if selectedPeripheral === "gpio"}
+                  Pins you change in the Pinout tab are set up in src/hal/user_pins.c.
+                {:else if selectedPeripheral === "rcc"}
+                  The clock tree comes from the board's template ({specs.speed}).
+                {:else if selectedPeripheral.startsWith("adc")}
+                  Resolution and channels come from the chip family's template.
+                {:else if selectedPeripheral === "systick"}
+                  Your code needs SysTick_Handler calling HAL_IncTick() (HardcoreAI adds it to main.c).
+                {:else if caps && caps.framework !== "stm32-hal" && !caps.peripherals[selectedPeripheral]?.params.length}
+                  This board's framework sets it up with default settings.
+                {/if}
               </div>
             </div>
           {:else}
@@ -1364,6 +1395,8 @@
             id={makeFieldId(row.label)}
             class="ec-param-input"
             value={row.value}
+            readonly
+            title="Read-only — comes from the project and board"
           />
         </div>
       {/each}

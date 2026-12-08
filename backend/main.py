@@ -36,6 +36,7 @@ from api.routers import (
     boards,
     admin,
     profile,
+    serial,
 )
 from db.migrations import lifespan
 
@@ -89,6 +90,7 @@ app.include_router(search.router)
 app.include_router(boards.router)
 app.include_router(admin.router)
 app.include_router(profile.router)
+app.include_router(serial.router)
 if FRONTEND_ASSETS_DIR.exists():
     app.mount(
         "/assets",

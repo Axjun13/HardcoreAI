@@ -85,9 +85,9 @@ async def debug_start(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not resolve project path: {e}")
 
-    # Determine probe from project settings (default to ST-Link)
-    # Determine probe from project settings (default to ST-Link)
-    probe = "ST-Link V2"
+    # The probe the user picked in Target settings (default: ST-Link).
+    from services.hardware import normalize_probe
+    probe = normalize_probe(payload.probe) or "ST-Link V2"
     board = payload.board
     
     if board is None:

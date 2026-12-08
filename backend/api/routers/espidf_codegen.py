@@ -8,6 +8,14 @@ from typing import Any
 from boards.registry import registry
 
 
+def espidf_capabilities(board: str) -> dict[str, Any]:
+    """Peripherals the ESP-IDF generator handles (it has no per-peripheral settings)."""
+    device = registry.get(board)
+    out = {pid: {"params": [], "modes": []} for pid in ("gpio", "adc1", "i2c1", "spi1")}
+    return {"framework": "esp-idf", "family": device.family if device else "", "chip_data": False,
+            "pins": False, "peripherals": out}
+
+
 def generate_espidf_files(board: str, peripherals: list[dict[str, Any]]) -> dict[str, str]:
     device = registry.get(board)
     label = device.label if device else board

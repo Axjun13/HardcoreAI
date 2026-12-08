@@ -32,6 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BACKEND_DIR / "data"
 WORKSPACES_DIR = DATA_DIR / "workspaces"
 PENV_DIR = DATA_DIR / "penv"
+AGENT_BUILDS_DIR = DATA_DIR / "agent_builds"
 VENDOR_DIR = BACKEND_DIR / "vendor"
 
 
@@ -968,7 +969,49 @@ def detect_device_serial(device) -> DeviceStatus:
 detect_device_avr = detect_device_serial
 
 
-def detect_device(board: str | None = None, session=None) -> DeviceStatus:
+# Debug probes the UI offers, mapped to the OpenOCD interface script and the
+# PlatformIO upload_protocol/debug_tool value.
+PROBES: dict[str, tuple[str, str]] = {
+    "ST-Link V2": ("interface/stlink.cfg", "stlink"),
+    "J-Link": ("interface/jlink.cfg", "jlink"),
+    "CMSIS-DAP": ("interface/cmsis-dap.cfg", "cmsis-dap"),
+}
+# Adapter names OpenOCD prints once it has opened that probe.
+_PROBE_MARKERS = {"ST-Link V2": "stlink", "J-Link": "j-link", "CMSIS-DAP": "cmsis-dap"}
+
+
+def normalize_probe(probe: str | None) -> str | None:
+    """Return the canonical probe name for a UI value, or None if unknown/empty."""
+    if not probe:
+        return None
+    key = re.sub(r"[^a-z]", "", probe.lower())
+    for name, (_, tool) in PROBES.items():
+        if key in (re.sub(r"[^a-z]", "", name.lower()), re.sub(r"[^a-z]", "", tool)):
+            return name
+    return None
+
+
+def probe_override_args(workspace: Path, probe: str | None) -> list[str]:
+    """`pio run` options that make upload/debug use the chosen probe.
+
+    Only for SWD-programmed platforms (STM32) — serial-flashed boards (AVR,
+    ESP32, ...) ignore the probe setting entirely.
+    """
+    name = normalize_probe(probe)
+    if not name:
+        return []
+    ini = workspace / "platformio.ini"
+    try:
+        content = ini.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    if not re.search(r"^\s*platform\s*=\s*ststm32", content, re.MULTILINE):
+        return []
+    tool = PROBES[name][1]
+    return ["-O", f"upload_protocol={tool}", "-O", f"debug_tool={tool}"]
+
+
+def detect_device(board: str | None = None, session=None, probe: str | None = None) -> DeviceStatus:
     if board is None:
         board = DEFAULT_BOARD
     device = registry.get(board) or registry.default()
@@ -976,9 +1019,14 @@ def detect_device(board: str | None = None, session=None) -> DeviceStatus:
     if device.arch in ("avr", "xtensa", "arm-samd", "arduino-generic"):
         return detect_device_serial(device)
 
+    probe_name = normalize_probe(probe)
+    interface = PROBES[probe_name][0] if probe_name else device.openocd_interface
+    if not probe_name:
+        probe_name = next((n for n, (cfg, _) in PROBES.items() if cfg == interface), "ST-Link V2")
+    marker = _PROBE_MARKERS[probe_name]
     cmd = [
         openocd_bin(),
-        "-f", device.openocd_interface,
+        "-f", interface,
         "-f", device.openocd_target,
         "-c", "init; exit",
     ]
@@ -992,20 +1040,20 @@ def detect_device(board: str | None = None, session=None) -> DeviceStatus:
     # OpenOCD prints diagnostics on stderr. Heuristics: success markers vs the
     # well-known "no device" / "unable to open" failures.
     blob = f"{res.stdout}\n{res.stderr}".lower()
-    if res.returncode == 0 and ("stlink" in blob or "target voltage" in blob) and "error" not in blob:
+    if res.returncode == 0 and (marker in blob or "target voltage" in blob) and "error" not in blob:
         return DeviceStatus(
             connected=True,
-            probe="ST-Link V2",
+            probe=probe_name,
             target=device.label,
-            detail="ST-Link detected over SWD.",
+            detail=f"{probe_name} detected over SWD.",
         )
-    if "no device found" in blob or "unable to open" in blob or "libusb_open" in blob:
-        return DeviceStatus(connected=False, probe="ST-Link V2", detail="No ST-Link/board connected.")
+    if "no device found" in blob or "unable to open" in blob or "libusb_open" in blob or "no j-link device" in blob:
+        return DeviceStatus(connected=False, probe=probe_name, detail=f"No {probe_name}/board connected.")
     # Adapter present but target not reachable (e.g. board unpowered).
-    if "stlink" in blob and "init mode failed" in blob:
+    if marker in blob and "init mode failed" in blob:
         return DeviceStatus(
-            connected=False, probe="ST-Link V2",
-            detail="ST-Link present but no target detected (check wiring/power).",
+            connected=False, probe=probe_name,
+            detail=f"{probe_name} present but no target detected (check wiring/power).",
         )
     return DeviceStatus(connected=False, detail=(res.stderr or res.stdout or "No device detected.").strip()[:500])
 
@@ -1015,7 +1063,65 @@ def detect_device(board: str | None = None, session=None) -> DeviceStatus:
 # ---------------------------------------------------------------------------
 
 
-def build_project(project_id: str, board: str | None = None, session=None) -> BuildResult:
+_SHADOW_SKIP = {
+    ".git", ".pio", ".hardcoreai", ".vscode", "__pycache__", "node_modules", ".venv",
+    "venv", "env", "dist", "build", ".pytest_cache", ".svelte-kit", "data",
+}
+
+
+def prepare_shadow_workspace(project_id: str, staged: dict[str, str | None]) -> Path:
+    """Copy of the project folder with the agent's unapproved edits applied.
+
+    The agent's file changes are only proposals until the user allows them, so
+    they are not in the real project folder. Building this copy lets the agent
+    check its own edits without touching the user's files. `staged` maps a
+    path to its new content, or None for a deleted file. The copy keeps its
+    own .pio directory so rebuilds stay incremental.
+    """
+    import shutil
+
+    source = workspace_dir(project_id)
+    shadow = AGENT_BUILDS_DIR / str(project_id)
+    shadow.mkdir(parents=True, exist_ok=True)
+    root = shadow.resolve()
+
+    wanted: set[str] = set()
+    if source.exists():
+        for dirpath, dirnames, filenames in os.walk(source):
+            dirnames[:] = [d for d in dirnames if d not in _SHADOW_SKIP]
+            for name in filenames:
+                src = Path(dirpath) / name
+                rel = src.relative_to(source).as_posix()
+                wanted.add(rel)
+                dst = shadow / rel
+                if not dst.exists() or dst.read_bytes() != src.read_bytes():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+    for path, content in staged.items():
+        target = (shadow / path).resolve()
+        if root not in target.parents:
+            continue  # never write outside the shadow folder
+        rel = target.relative_to(root).as_posix()
+        if content is None:
+            wanted.discard(rel)
+            if target.exists():
+                target.unlink()
+            continue
+        wanted.add(rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.read_text(encoding="utf-8") != content:
+            target.write_text(content, encoding="utf-8")
+    # Drop files that no longer exist in the project or the staged set.
+    for dirpath, dirnames, filenames in os.walk(shadow):
+        dirnames[:] = [d for d in dirnames if d not in _SHADOW_SKIP]
+        for name in filenames:
+            full = Path(dirpath) / name
+            if full.relative_to(shadow).as_posix() not in wanted:
+                full.unlink()
+    return shadow
+
+
+def build_project(project_id: str, board: str | None = None, session=None, workspace: Path | None = None) -> BuildResult:
     if board is None:
         if session is not None:
             from boards import device_manager
@@ -1023,7 +1129,7 @@ def build_project(project_id: str, board: str | None = None, session=None) -> Bu
         else:
             board = _project_board_id(project_id) or DEFAULT_BOARD
     """Run a real PlatformIO build in the project workspace. Always returns output."""
-    workspace = workspace_dir(project_id)
+    workspace = workspace or workspace_dir(project_id)
     if not workspace.exists():
         return BuildResult(success=False, returncode=1,
                             output="Workspace not found — sync project files first.")
@@ -1135,7 +1241,15 @@ def build_project_stream(project_id: str, board: str | None = None):
     }
 
 
-def flash_project(project_id: str, board: str | None = None, session=None) -> FlashResult:
+def flash_project(project_id: str, board: str | None = None, session=None, probe: str | None = None) -> FlashResult:
+    """Flash, with any open serial monitor released for the upload and reopened after."""
+    from services.serial_monitor import manager as serial_manager
+
+    with serial_manager.released():
+        return _flash_project(project_id, board=board, session=session, probe=probe)
+
+
+def _flash_project(project_id: str, board: str | None = None, session=None, probe: str | None = None) -> FlashResult:
     if board is None:
         if session is not None:
             from boards import device_manager
@@ -1143,7 +1257,7 @@ def flash_project(project_id: str, board: str | None = None, session=None) -> Fl
         else:
             board = _project_board_id(project_id) or DEFAULT_BOARD
     """Build (if needed) then flash via `pio run -t upload`, gated on detection."""
-    device = detect_device(board)
+    device = detect_device(board, probe=probe)
     if not device.connected:
         return FlashResult(flashed=False, reason="no_device",
                            output=device.detail, device=device)
@@ -1158,7 +1272,7 @@ def flash_project(project_id: str, board: str | None = None, session=None) -> Fl
     ensure_platformio_ini(workspace, board)
     try:
         res = subprocess.run(
-            [pio, "run", "-d", str(workspace), "-t", "upload"],
+            [pio, "run", "-d", str(workspace), "-t", "upload", *probe_override_args(workspace, probe)],
             capture_output=True, text=True, timeout=FLASH_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
