@@ -386,6 +386,109 @@ def _component_score(component: ComponentDefinition, terms: set[str]) -> int:
     return score
 
 
+_CONTROLLER_CATEGORY_RE = re.compile(r"micro|controller|board|mcu|devkit", re.I)
+_GENERIC_NAME_WORDS = {
+    "sensor", "module", "display", "board", "breakout", "the", "with", "and",
+    "for", "environmental", "digital", "analog", "temperature", "humidity",
+}
+
+
+def _part_key(component: ComponentDefinition) -> str:
+    """Key shared by catalogue rows that describe the same physical part.
+
+    Discovery stores one row per web hit, so "SSD1306 OLED Display" and
+    "SSD1306 OLED Display 128x64 (I2C)" are separate rows. The part number
+    (first word with letters and digits) is the same, so they are one part.
+    Controller boards are left alone: "ESP32 DevKit" and "ESP32-S3" differ.
+    """
+    if _CONTROLLER_CATEGORY_RE.search(component.category or ""):
+        return component.id
+    first = re.sub(r"[^a-z0-9\-]", "", (component.name or "").split(" ")[0].casefold()) if component.name else ""
+    if len(first) >= 4 and re.search(r"\d", first) and re.search(r"[a-z]", first):
+        return first
+    return component.id
+
+
+def _component_keys(component: ComponentDefinition) -> set[str]:
+    keys = {_part_key(component).casefold(), component.id.casefold(), component.name.casefold()}
+    keys.update(alias.casefold() for alias in component.aliases or [] if len(alias) >= 4)
+    return {key for key in keys if key}
+
+
+_NEGATION_RE = re.compile(
+    r"(?:\b(?:don'?t|do not|doesn'?t|no longer|won'?t)\s+(?:need|want|use|require)"
+    r"|\b(?:remove|drop|exclude|discard|skip|replace)"
+    r"|\bget rid of"
+    r"|\binstead of)"
+    r"\s+(?:the\s+|a\s+|an\s+|any\s+)?([^.,;!?\n]+)",
+    re.I,
+)
+_DISCARDED_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9\-]*\d[A-Za-z0-9\-]*)\s+(?:is|was|has been)\s+(?:discarded|removed|dropped|not needed)",
+    re.I,
+)
+_REQUEST_RE = re.compile(
+    r"\b(?:add|include|need|want|use|keep)\s+(?:the\s+|a\s+|an\s+|back\s+)?([^.,;!?\n]+)",
+    re.I,
+)
+
+
+def _phrase_matches(component: ComponentDefinition, phrase: str) -> bool:
+    lowered = phrase.casefold()
+    head = " ".join(re.findall(r"[a-z0-9][a-z0-9.\-]*", lowered)[:5])
+    key = _part_key(component).casefold()
+    if key != component.id.casefold() and re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", head):
+        return True
+    return any(len(value) >= 5 and value in lowered for value in (component.name.casefold(), component.id.casefold()))
+
+
+def user_part_decisions(goal: str, catalogue: dict[str, ComponentDefinition]) -> tuple[set[str], set[str]]:
+    """Return (requested_ids, rejected_ids) from "add X" / "I don't need X".
+
+    Decisions are applied in the order they were said, so "drop the DHT22"
+    followed later by "actually keep the DHT22" ends with it requested.
+    """
+    events: list[tuple[int, str, str]] = []
+    for match in _NEGATION_RE.finditer(goal):
+        events.append((match.start(), "reject", match.group(1)))
+    for match in _DISCARDED_RE.finditer(goal):
+        events.append((match.start(), "reject", match.group(1)))
+    for match in _REQUEST_RE.finditer(goal):
+        before = goal[max(0, match.start() - 14):match.start()].casefold()
+        if re.search(r"n'?t\s*$|\bnot\s*$|no longer\s*$", before):
+            continue  # the "need X" inside "don't need X"
+        events.append((match.start(), "request", match.group(1)))
+    requested: set[str] = set()
+    rejected: set[str] = set()
+    for _pos, kind, phrase in sorted(events):
+        for component in catalogue.values():
+            if not _phrase_matches(component, phrase):
+                continue
+            if kind == "reject":
+                rejected.add(component.id)
+                requested.discard(component.id)
+            else:
+                requested.add(component.id)
+                rejected.discard(component.id)
+    return requested, rejected
+
+
+def _named_by_words(component: ComponentDefinition, goal_words: set[str]) -> bool:
+    """True when every distinctive word of the part's name was said.
+
+    "capacitive soil moisture sensor (v1.2, analog output)" names the catalogue
+    row "Capacitive Soil Moisture Sensor v1.2" even without the exact string.
+    """
+    tokens = [
+        token for token in re.findall(r"[a-z0-9][a-z0-9.\-]*", component.name.casefold())
+        if token not in _GENERIC_NAME_WORDS and len(token) >= 3
+    ]
+    has_part_number = any(re.search(r"\d", token) for token in tokens)
+    return (len(tokens) >= 3 or (has_part_number and len(tokens) >= 2)) and all(
+        token in goal_words for token in tokens
+    )
+
+
 def recommend_components(
     *,
     catalogue: dict[str, ComponentDefinition],
@@ -399,17 +502,26 @@ def recommend_components(
         if len(word.strip(".,;:()[]{}")) >= 3
         and word.strip(".,;:()[]{}").casefold() not in _COMPONENT_RANKING_STOP_WORDS
     }
+    goal_words = set(re.findall(r"[a-z0-9][a-z0-9.\-]*[a-z0-9]|[a-z0-9]", goal.casefold()))
     lowered_goal = goal.casefold()
-    mentioned_ids = []
+    requested_ids, rejected_ids = user_part_decisions(goal, catalogue)
+    mentioned_ids = list(requested_ids)
     for component in catalogue.values():
         exact_names = [component.name, component.id, *(component.aliases or [])]
         if any(
             len(value.strip()) >= 5
             and value.casefold() in lowered_goal
             for value in exact_names
-        ):
+        ) or _named_by_words(component, goal_words):
             mentioned_ids.append(component.id)
-    prioritized_ids = list(dict.fromkeys([*mentioned_ids, *(preferred_ids or [])]))
+    prioritized_ids = [
+        component_id
+        for component_id in dict.fromkeys([*mentioned_ids, *(preferred_ids or [])])
+        if component_id not in rejected_ids
+    ]
+    # A rejected part also rejects its duplicate rows (same part number).
+    rejected_keys = {_part_key(catalogue[cid]) for cid in rejected_ids if cid in catalogue}
+    must_show = set(prioritized_ids) & set(mentioned_ids)
     preferred = {component_id: index for index, component_id in enumerate(prioritized_ids)}
     ranked = sorted(
         catalogue.values(),
@@ -423,10 +535,18 @@ def recommend_components(
     )
     # Do not pad a short result with zero-relevance catalogue rows.  An empty
     # list is more useful than suggesting a random display or relay.
-    relevant = [
-        component for component in ranked
-        if component.id in preferred or _component_score(component, words) > 0
-    ][:limit]
+    relevant: list[ComponentDefinition] = []
+    seen_keys: set[str] = set()
+    for component in ranked:
+        if not (component.id in preferred or _component_score(component, words) > 0):
+            continue
+        key = _part_key(component)
+        if component.id in rejected_ids or key in rejected_keys or key in seen_keys:
+            continue  # unwanted, or a duplicate row of a part already listed
+        if len(relevant) >= limit and (component.id not in must_show or len(relevant) >= limit + 6):
+            continue  # full, but parts the user named still get a card
+        seen_keys.add(key)
+        relevant.append(component)
 
     result = []
     registry = load_registry()
@@ -515,11 +635,17 @@ def render_plan_markdown(project_name: str, state: dict[str, Any]) -> str:
             if item.get("role") == "user" and item.get("content", "").strip()
         )
     requirements = "\n".join(f"- {item}" for item in dict.fromkeys(conversation)) or "- No detailed requirements recorded."
+    # `summary` holds the latest chat reply, not the goal. The idea check's
+    # one-paragraph summary is the goal; fall back to the user's first message.
+    understanding = normalized.get("idea_understanding") or {}
+    goal = str(understanding.get("summary") or "").strip() if isinstance(understanding, dict) else ""
+    if not goal and conversation:
+        goal = conversation[0]
     return f"""# {project_name} Plan
 
 ## Goal
 
-{normalized.get('summary') or 'Build the embedded-system idea discussed in Research.'}
+{goal or 'Build the embedded-system idea discussed in Research.'}
 
 ## Confirmed Requirements
 
@@ -912,6 +1038,7 @@ def render_project_readme(
 
 ## Act Mode Handoff
 
-Use this README plus `.hardcoreai/research_state.json` and
-`.hardcoreai/component_context.json` as the condensed state for code generation.
+Use this README plus `plan.md`, `verification.md` and `pinconnection.md` as the
+condensed state for code generation. The agent's `component_context()` tool
+returns the resolved parts, pins and libraries; it is not a project file.
 """

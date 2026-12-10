@@ -117,7 +117,15 @@ def search_web(query: str, num_results: int = 5) -> list[dict]:
     if not query:
         return _err("Empty search query.")
     if request_access_token():
-        return _search_cloud(query, num_results)
+        results = _search_cloud(query, num_results)
+        if not (results and results[0].get("error")):
+            return results
+        # The cloud gateway is down or misconfigured: search locally instead
+        # of returning nothing (which looked like "no datasheet exists").
+        fallback = _search_ddg(query, num_results)
+        if fallback and not fallback[0].get("error"):
+            return fallback
+        return results
     return _search_ddg(query, num_results)
 
 

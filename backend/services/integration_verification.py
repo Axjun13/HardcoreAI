@@ -97,22 +97,69 @@ def _valid_results(results: list[dict[str, Any]]) -> list[dict[str, str]]:
             "snippet": str(item.get("snippet") or "")[:1200],
         }
         for item in results
-        if item.get("url") and not item.get("error")
+        # Search engines sometimes return relative tracking links ("/go/v1/…").
+        if str(item.get("url") or "").startswith(("http://", "https://")) and not item.get("error")
     ]
+
+
+def _merge_results(*groups: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    merged = []
+    for group in groups:
+        for item in group:
+            if item["url"] not in seen:
+                seen.add(item["url"])
+                merged.append(item)
+    return merged
+
+
+def _pdf_candidates(results: list[dict[str, str]]) -> list[str]:
+    return [item["url"] for item in results if ".pdf" in item["url"].casefold()]
 
 
 def _datasheet_url(results: list[dict[str, str]], existing: str | None) -> str | None:
     if existing:
         return existing
+    pdfs = _pdf_candidates(results)
+    if pdfs:
+        return pdfs[0]
     return next(
-        (
-            item["url"]
-            for item in results
-            if ".pdf" in item["url"].casefold()
-            or "datasheet" in f"{item['title']} {item['snippet']}".casefold()
-        ),
+        (item["url"] for item in results if "datasheet" in f"{item['title']} {item['snippet']}".casefold()),
         None,
     )
+
+
+# Plain passives have no part-specific datasheet; asking the user to upload
+# one for "1kΩ resistor" is noise.
+_PASSIVE_RE = re.compile(
+    r"\b(resistor|capacitor|inductor|potentiometer|ferrite)\b|\d+(?:\.\d+)?\s*[kmµuMnp]?\s*(?:Ω|ohm)\b",
+    re.I,
+)
+
+
+def module_header_pins(name: str) -> list[dict[str, Any]]:
+    """Header pins of common hobby breakout modules whose header is a de facto
+    standard (the chip datasheet does not describe the module header).
+
+    Without these, a relay or soil-sensor module verifies with 0 pins, the pin
+    map never assigns it, and the code invents a pin of its own.
+    """
+    lowered = (name or "").casefold()
+    def pin(n, role):
+        return {"name": n, "label": n, "role": role, "voltage": None,
+                "capabilities": "standard module header; check the silkscreen"}
+    if "relay" in lowered:
+        match = re.search(r"(\d+)\s*-?\s*(?:channel|ch(?![a-z])|way)", lowered)
+        channels = max(1, min(int(match.group(1)) if match else 1, 16))
+        inputs = [pin(f"IN{i}" if channels > 1 else "IN", "digital input") for i in range(1, channels + 1)]
+        return [pin("VCC", "power"), pin("GND", "ground"), *inputs]
+    if "soil" in lowered or "moisture" in lowered:
+        return [pin("VCC", "power"), pin("GND", "ground"), pin("AOUT", "analog output")]
+    return []
+
+
+def is_generic_passive(name: str) -> bool:
+    return bool(_PASSIVE_RE.search(name or ""))
 
 
 def fetch_datasheet_text(url: str | None) -> str:
@@ -192,6 +239,33 @@ async def verify_component_online(
 ) -> dict[str, Any]:
     """Fetch sources and use the selected model to extract only evidenced facts."""
     name = str(component.get("name") or component.get("display_name") or component.get("id"))
+    if is_generic_passive(name) and not component.get("datasheet_url"):
+        pins = component.get("pins") or []
+        if isinstance(pins, dict):
+            pins = [dict(meta, name=pin_name) for pin_name, meta in pins.items()]
+        pins = [p for p in pins if isinstance(p, dict) and (p.get("name") or p.get("label"))] or [
+            {"name": "1", "label": "1", "role": "passive"},
+            {"name": "2", "label": "2", "role": "passive"},
+        ]
+        return {
+            "component_id": component.get("id") or component.get("definition_id"),
+            "name": name,
+            "datasheet_url": None,
+            "datasheet_status": "not_required",
+            "needs_upload": False,
+            "upload_prompt": None,
+            "source_urls": [],
+            "pins": [{"name": str(p.get("name") or p.get("label")), "label": str(p.get("label") or p.get("name")),
+                      "role": str(p.get("role") or "passive"), "voltage": None, "capabilities": None} for p in pins],
+            "pin_count": len(pins),
+            "protocols": ["Passive"],
+            "operating_voltage": "Unresolved",
+            "configuration_notes": ["Generic passive part: check value, tolerance and power rating; no datasheet needed."],
+            "warnings": [],
+            "verified": True,
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+    pdf_query = f"{name} datasheet pdf"
     query = f"{name} official datasheet pinout supported interface protocol voltage"
     await _report(
         progress,
@@ -199,9 +273,11 @@ async def verify_component_online(
         "Searching authoritative sources",
         f"Looking for the official {name} datasheet, pinout, voltage, and supported protocols.",
         1,
-        query=query,
+        query=pdf_query,
     )
-    results = _valid_results(await asyncio.to_thread(search_web, query, 8))
+    results = _valid_results(await asyncio.to_thread(search_web, pdf_query, 8))
+    if not _pdf_candidates(results):
+        results = _merge_results(results, _valid_results(await asyncio.to_thread(search_web, query, 8)))
     await _report(
         progress,
         "source_review",
@@ -220,6 +296,13 @@ async def verify_component_online(
         datasheet_url=datasheet_url,
     )
     datasheet_text = await asyncio.to_thread(fetch_datasheet_text, datasheet_url)
+    if not datasheet_text and not component.get("datasheet_url"):
+        # The first PDF may be blocked or not a real PDF; try a couple more.
+        for candidate in [url for url in _pdf_candidates(results) if url != datasheet_url][:2]:
+            datasheet_text = await asyncio.to_thread(fetch_datasheet_text, candidate)
+            if datasheet_text:
+                datasheet_url = candidate
+                break
     existing_pins = component.get("pins") or []
     if isinstance(existing_pins, dict):
         existing_pins = [dict(meta, name=pin_name) for pin_name, meta in existing_pins.items()]
@@ -289,7 +372,7 @@ async def verify_component_online(
         })
     claimed_datasheet = str(extracted.get("datasheet_url") or "").strip()
     allowed_urls = {str(component.get("datasheet_url") or ""), str(datasheet_url or ""), *(item["url"] for item in results)}
-    final_datasheet_url = claimed_datasheet if claimed_datasheet in allowed_urls else datasheet_url
+    final_datasheet_url = claimed_datasheet if claimed_datasheet and claimed_datasheet in allowed_urls else datasheet_url
     extracted_protocols = _string_list(extracted.get("protocols"), limit=20, item_limit=40)
     protocols = list(dict.fromkeys([
         *(component.get("protocols") or []),
@@ -305,6 +388,10 @@ async def verify_component_online(
         warnings.append("The model returned a datasheet URL absent from the fetched evidence; it was rejected.")
     if not final_datasheet_url:
         warnings.append("No authoritative datasheet URL was found; component remains unverified.")
+    if not normalized_pins:
+        normalized_pins = module_header_pins(name)
+        if normalized_pins:
+            warnings.append("Pins are the standard module header (no pin list in the evidence); check them against the board's silkscreen.")
     if not normalized_pins:
         warnings.append("No evidenced pin list was available; pin assignment remains unresolved.")
     online_evidence = bool(
@@ -333,7 +420,11 @@ async def verify_component_online(
         "pins": normalized_pins,
         "pin_count": len(normalized_pins),
         "protocols": protocols,
-        "operating_voltage": str(extracted.get("operating_voltage") or "Unresolved")[:120],
+        # A module named "...(5V)" runs at 5 V even when the evidence is silent.
+        "operating_voltage": str(
+            extracted.get("operating_voltage")
+            or ("5V" if re.search(r"(?<![\d.])5\s*v(?![a-z])", name or "", re.I) else "Unresolved")
+        )[:120],
         "configuration_notes": _string_list(extracted.get("configuration_notes"), limit=30, item_limit=400),
         "warnings": list(dict.fromkeys(warnings)),
         "verified": bool(final_datasheet_url and normalized_pins and online_evidence),

@@ -39,6 +39,8 @@
   let showOnboarding = false;
   let showProjectLimit = false;
   let showActionLimit = false;
+  let actionLimitReason: "code" | "limit" = "limit";
+  let actionLimitTokens = 500_000;
   let projectPending = false;
   let choosingAnotherUser = false;
 
@@ -91,21 +93,39 @@
     onboardingCheckedFor = "";
     showOnboarding = false;
   }
+  let premiumCheckedFor = "";
+  $: if ($authState.user?.id && premiumCheckedFor !== $authState.user.id) {
+    premiumCheckedFor = $authState.user.id;
+    api.getActionModeAllowance()
+      .then((a) => workspaceStore.update((st) => ({ ...st, isPremium: !!a.premium })))
+      .catch(() => {});
+  }
 
   onMount(() => {
-    const showLimit = async () => {
+    // Ask "would you pay?" once per account: after the agent first generates
+    // code, or when the daily cap blocks a request (that event itself proves
+    // the cap was hit, so no second "exhausted" check is needed).
+    const ask = async (reason: "code" | "limit") => {
+      if (showActionLimit) return;
       try {
         const allowance = await api.getActionModeAllowance();
-        if (!allowance.premium && allowance.exhausted && !allowance.willingness_answered) {
-          await api.recordWillingnessPromptShown();
-          showActionLimit = true;
-        }
+        if (allowance.premium || allowance.willingness_answered) return;
+        actionLimitReason = reason;
+        actionLimitTokens = Number(allowance.limit) || actionLimitTokens;
+        await api.recordWillingnessPromptShown(reason === "code" ? "code_generated" : "action_limit");
+        showActionLimit = true;
       } catch (error) {
         console.warn("Unable to load Action Mode allowance", error);
       }
     };
-    window.addEventListener("hardcoreai:action-limit", showLimit);
-    return () => window.removeEventListener("hardcoreai:action-limit", showLimit);
+    const onLimit = () => ask("limit");
+    const onCode = () => ask("code");
+    window.addEventListener("hardcoreai:action-limit", onLimit);
+    window.addEventListener("hardcoreai:code-generated", onCode);
+    return () => {
+      window.removeEventListener("hardcoreai:action-limit", onLimit);
+      window.removeEventListener("hardcoreai:code-generated", onCode);
+    };
   });
 
   onMount(() => {
@@ -315,7 +335,11 @@
     if (projectPending) return false;
     projectPending = true;
     try {
-      return await createProject(name, description);
+      const ok = await createProject(name, description);
+      // Put the description in the chat box so it starts the research,
+      // instead of being stored and never used.
+      if (ok && description.trim()) workspaceStore.update((st) => ({ ...st, pendingChatDraft: description.trim() }));
+      return ok;
     } finally {
       projectPending = false;
     }
@@ -528,6 +552,7 @@
   <div class="hc-shell">
     <NavRail
       active={showAdmin ? "workspace" : view}
+      {hasProject}
       onProjects={goToProjects}
       userName={$authState.user?.user_metadata?.full_name || $authState.user?.user_metadata?.name || ""}
       userEmail={$authState.user?.email || ""}
@@ -552,7 +577,7 @@
         {:else}
           <div class="hc-seg">
             <button type="button" class="active">{showAdmin ? "Admin" : view === "configurator" ? "Configurator" : "Documents"}</button>
-            <button type="button" onclick={() => { if (showAdmin) showAdmin = false; else selectView("workspace"); }}>{showAdmin && screen === "projects" ? "Back to projects" : "Back to chat"}</button>
+            <button type="button" onclick={() => { if (showAdmin) showAdmin = false; else { selectView("workspace"); mode = "chat"; } }}>{showAdmin && screen === "projects" ? "Back to projects" : "Back to chat"}</button>
           </div>
         {/if}
         {#if activeProject}<span class="hc-topbar-project" title={activeProject.name}>{activeProject.name}</span>{/if}
@@ -618,7 +643,7 @@
 
   {#if showReadme && !showOnboarding}<ReadmeModal onClose={() => (showReadme = false)} />{/if}
   {#if showProjectLimit}<ProjectLimitModal onClose={() => (showProjectLimit = false)} />{/if}
-  {#if showActionLimit}<ActionModeLimitModal onClose={() => (showActionLimit = false)} />{/if}
+  {#if showActionLimit}<ActionModeLimitModal reason={actionLimitReason} limitTokens={actionLimitTokens} onClose={() => (showActionLimit = false)} />{/if}
 
   {#if confirmDialog}
     {@const dlg = confirmDialog}

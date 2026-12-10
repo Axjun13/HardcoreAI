@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FolderClosed, MessageSquare } from "lucide-svelte";
+  import { FolderClosed, MessageSquare, Library } from "lucide-svelte";
   import AccountMenu from "./AccountMenu.svelte";
   import type { RailView } from "../../lib/views";
 
@@ -14,9 +14,12 @@
   export let onAdmin: () => void;
   export let onSwitchUser: () => void;
   export let onSignOut: () => void;
+  /** Documents need a project; hide the button on the projects screen. */
+  export let hasProject = false;
 
-  const items: { id: RailView; label: string }[] = [
-    { id: "workspace", label: "Chat & editor" },
+  $: items = [
+    { id: "workspace" as RailView, label: "Chat & editor", icon: MessageSquare },
+    ...(hasProject ? [{ id: "knowledge" as RailView, label: "Document library", icon: Library }] : []),
   ];
 </script>
 
@@ -34,7 +37,7 @@
       aria-current={active === item.id ? "page" : undefined}
       onclick={() => onSelect(item.id)}
     >
-      <MessageSquare size={17} />
+      <svelte:component this={item.icon} size={17} />
       <span class="hc-tip">{item.label}</span>
     </button>
   {/each}

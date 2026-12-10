@@ -49,14 +49,20 @@ def save_onboarding(payload: UserOnboardingUpdate, user_id: str = Depends(get_cu
 def save_project_limit_feedback(payload: ProjectLimitFeedback, user_id: str = Depends(get_current_user_id)):
     with db_session() as session:
         session.execute(text("""
-            INSERT INTO public.user_profiles (user_id, willing_to_pay, project_limit_feedback, updated_at)
-            VALUES (:user_id, :willing_to_pay, :feedback, now())
+            INSERT INTO public.user_profiles (user_id, willing_to_pay, project_limit_feedback,
+              willingness_prompted_at, willingness_answered_at, updated_at)
+            VALUES (:user_id, :willing_to_pay, :feedback, now(), now(), now())
             ON CONFLICT (user_id) DO UPDATE SET
               willing_to_pay=EXCLUDED.willing_to_pay,
               project_limit_feedback=EXCLUDED.project_limit_feedback,
+              willingness_prompted_at=COALESCE(user_profiles.willingness_prompted_at, now()),
+              willingness_answered_at=now(),
               updated_at=now()
         """), {"user_id": user_id, "willing_to_pay": payload.willing_to_pay, "feedback": (payload.feedback or "").strip() or None})
         session.commit()
+    # Count this answer in the admin funnel like the other prompts.
+    record_event(user_id, "willingness_prompt_shown", metadata={"funnel": "project_limit"})
+    record_event(user_id, "willingness_yes" if payload.willing_to_pay else "willingness_no", metadata={"funnel": "project_limit"})
     return {"saved": True}
 
 @router.get("/action-mode-allowance")
@@ -67,20 +73,20 @@ def get_action_mode_allowance(user_id: str = Depends(get_current_user_id)):
     return action_allowance(user_id, enforce=False)
 
 @router.post("/willingness-response")
-def save_willingness_response(willing_to_pay: bool, user_id: str = Depends(get_current_user_id)):
+def save_willingness_response(willing_to_pay: bool, funnel: str = "action_limit", user_id: str = Depends(get_current_user_id)):
     with db_session() as session:
         session.execute(text("""INSERT INTO public.user_profiles (user_id, willing_to_pay, willingness_answered_at, updated_at)
           VALUES (:id, :answer, now(), now())
           ON CONFLICT (user_id) DO UPDATE SET willing_to_pay=EXCLUDED.willing_to_pay, willingness_answered_at=now(), updated_at=now()"""), {"id": user_id, "answer": willing_to_pay})
         session.commit()
-    record_event(user_id, "willingness_yes" if willing_to_pay else "willingness_no")
+    record_event(user_id, "willingness_yes" if willing_to_pay else "willingness_no", metadata={"funnel": funnel[:40]})
     return {"saved": True}
 
 @router.post("/willingness-prompt-shown")
-def willingness_prompt_shown(user_id: str = Depends(get_current_user_id)):
+def willingness_prompt_shown(funnel: str = "action_limit", user_id: str = Depends(get_current_user_id)):
     with db_session() as session:
         session.execute(text("""INSERT INTO public.user_profiles (user_id, willingness_prompted_at, updated_at)
           VALUES (:id, now(), now()) ON CONFLICT (user_id) DO UPDATE SET willingness_prompted_at=COALESCE(user_profiles.willingness_prompted_at, now()), updated_at=now()"""), {"id": user_id})
         session.commit()
-    record_event(user_id, "willingness_prompt_shown")
+    record_event(user_id, "willingness_prompt_shown", metadata={"funnel": funnel[:40]})
     return {"saved": True}

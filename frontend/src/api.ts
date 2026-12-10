@@ -1409,8 +1409,8 @@ export const api = {
     if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },
-  async saveWillingnessResponse(willingToPay: boolean) {
-    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/willingness-response?willing_to_pay=${willingToPay}`, { method: "POST", headers: {} });
+  async saveWillingnessResponse(willingToPay: boolean, funnel = "action_limit") {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/willingness-response?willing_to_pay=${willingToPay}&funnel=${encodeURIComponent(funnel)}`, { method: "POST", headers: {} });
     if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },
@@ -1423,8 +1423,8 @@ export const api = {
     if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },
-  async recordWillingnessPromptShown() {
-    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/willingness-prompt-shown`, { method: "POST", headers: {} });
+  async recordWillingnessPromptShown(funnel = "action_limit") {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/profile/willingness-prompt-shown?funnel=${encodeURIComponent(funnel)}`, { method: "POST", headers: {} });
     if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },

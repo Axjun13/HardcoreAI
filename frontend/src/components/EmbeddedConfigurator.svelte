@@ -1,6 +1,7 @@
 <script lang="ts">
   import { workspaceStore, actions, type PinConfig } from "../store";
   import { authenticatedFetch } from "../auth";
+  import { research } from "../lib/research";
   import "./EmbeddedConfigurator.css";
   import {
     X,
@@ -23,6 +24,14 @@
   export let onFilesGenerated: (
     files: { path: string; content: string }[],
   ) => void = () => {};
+
+  // The pin map Research designed for this project (component pin -> board pin).
+  $: projectPinMap = (() => {
+    const r = $research;
+    if (!r?.state || String(r.projectId) !== String($workspaceStore.activeProjectId)) return [];
+    const rows = Array.isArray(r.state.pin_assignments) ? r.state.pin_assignments : [];
+    return rows.filter((a: any) => a && a.board_pin);
+  })();
 
   const TABS = ["Pinout", "Clock", "Configuration", "Project"] as const;
   let activeTab: "Pinout" | "Clock" | "Configuration" | "Project" =
@@ -856,7 +865,26 @@
   <!-- ── PINOUT TAB ── -->
   {#if activeTab === "Pinout"}
     <div class="ec-content ec-pinout-tab">
-      {#if $workspaceStore.pins.length === 0}
+      {#if $workspaceStore.pins.length === 0 && projectPinMap.length}
+        <div class="ec-pinmap">
+          <div class="ec-pinout-unavailable-title">Project pin map · {boardDisplayLabel}</div>
+          <p class="ec-pinmap-note">The connections Research designed for this project. A drawn chip diagram for this board is not available yet.</p>
+          <table class="ec-pinmap-table">
+            <thead><tr><th>Board pin</th><th>Part</th><th>Part pin</th><th>Signal</th><th>Note</th></tr></thead>
+            <tbody>
+              {#each projectPinMap as a}
+                <tr class:unresolved={a.board_pin === "UNRESOLVED"}>
+                  <td class="mono">{a.board_pin}</td>
+                  <td>{a.component}</td>
+                  <td class="mono">{a.component_pin}</td>
+                  <td class="mono">{a.signal}{a.bus ? ` (${a.bus})` : ""}</td>
+                  <td>{a.note || ""}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if $workspaceStore.pins.length === 0}
         <div class="ec-pinout-unavailable">
           <AlertTriangle size={28} />
           <div class="ec-pinout-unavailable-title">

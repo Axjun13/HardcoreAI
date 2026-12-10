@@ -237,7 +237,8 @@ def test_render_project_readme_contains_handoff_context():
     assert "# Weather Node" in readme
     assert "ESP32 Dev Module" in readme
     assert "SSD1306 OLED" in readme
-    assert ".hardcoreai/research_state.json" in readme
+    # The handoff names files the agent can actually open, not disk-only JSON.
+    assert "component_context()" in readme and "component_context.json" not in readme
     assert "U8g2: U8g2" in readme
 
 

@@ -2,7 +2,7 @@
   // Renders one agent conversation message. Shared by the Chat workspace
   // (compact proposal rows) and the Editor Copilot (inline diffs). All
   // actions route to the existing store actions — no local simulation.
-  import { actions, type ChatMessage } from "../../store";
+  import { actions, workspaceStore, type ChatMessage } from "../../store";
   import { renderMarkdown, computeProposalDiff, parseDiff, diffStats } from "../../lib/markdown";
   import { ChevronRight } from "lucide-svelte";
   import { openDoc } from "../../lib/docPanel";
@@ -21,7 +21,18 @@
   let otherText = "";
   let expanded: Record<string, boolean> = {};
 
-  $: proposals = (msg.steps || []).filter((s) => s.kind === "proposal");
+  // The agent may edit one file several times in a run: show it once, as the
+  // change from the file before the run to its final proposed content.
+  $: proposals = (() => {
+    const byPath = new Map<string, any>();
+    for (const step of (msg.steps || []).filter((s) => s.kind === "proposal")) {
+      const key = step.path || "";
+      const first = byPath.get(key);
+      byPath.set(key, first ? { ...step, old: first.old } : step);
+    }
+    return [...byPath.values()];
+  })();
+  $: applying = $workspaceStore.applyingProposals?.msgId === msg.id ? $workspaceStore.applyingProposals : null;
   $: pending = proposals.filter((p) => (p.decision || "pending") === "pending");
   $: traceSteps = (msg.steps || []).filter((s) => s.kind !== "proposal" && s.kind !== "code");
   $: codeSteps = (msg.steps || []).filter((s) => s.kind === "code");
@@ -147,7 +158,7 @@
           {#if pending.length > 1}
             <div class="hc-proposal-bar">
               <button type="button" class="hc-btn sm" onclick={() => { actions.openAllDiffProposals(msg.id); onOpenEditor(); }}>Review all in editor</button>
-              <button type="button" class="hc-btn primary sm" onclick={() => actions.approveAllProposals(msg.id)}>Apply all {pending.length}</button>
+              <button type="button" class="hc-btn primary sm" disabled={!!applying} onclick={() => actions.approveAllProposals(msg.id)}>{applying ? `Applying ${applying.done}/${applying.total}…` : `Apply all ${pending.length}`}</button>
             </div>
           {/if}
         </div>

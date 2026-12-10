@@ -134,7 +134,7 @@
           <span>{p.message} <small>{p.file.split(/[\\/]/).pop()}:{p.line}:{p.column}</small></span>
         </button>
       {:else}
-        <div class="hc-log-empty">{s.lastBuild ? "No compiler errors or warnings in the last build." : "Problems appear after a build."}</div>
+        <div class="hc-log-empty">{!s.lastBuild ? "Problems appear after a build." : s.lastBuild.success ? "No compiler errors or warnings in the last build." : s.lastBuild.reason || "The last build failed before the compiler reported anything. See Build Output."}</div>
       {/each}
     {:else}
       {#if s.isDebugging}

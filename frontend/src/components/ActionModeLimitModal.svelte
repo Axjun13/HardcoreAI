@@ -3,16 +3,21 @@
   import { api } from "../api";
 
   export let onClose: () => void;
+  /** "code": asked once after the agent generated code; "limit": daily cap hit. */
+  export let reason: "code" | "limit" = "limit";
+  export let limitTokens = 500_000;
   let saving = false;
   let saved = false;
   let error = "";
+
+  $: limitLabel = limitTokens >= 1_000_000 ? `${+(limitTokens / 1_000_000).toFixed(1)}M` : `${Math.round(limitTokens / 1000)}k`;
 
   async function respond(willingToPay: boolean) {
     if (saving || saved) return;
     saving = true;
     error = "";
     try {
-      await api.saveWillingnessResponse(willingToPay);
+      await api.saveWillingnessResponse(willingToPay, reason === "code" ? "code_generated" : "action_limit");
       saved = true;
       window.setTimeout(onClose, 800);
     } catch (cause) {
@@ -27,9 +32,15 @@
   <div class="action-limit-modal" role="dialog" aria-modal="true" aria-labelledby="action-limit-title">
     <button class="close" type="button" aria-label="Close" onclick={onClose}><X size={17} /></button>
     <div class="icon"><Zap size={20} /></div>
-    <p class="eyebrow">FREE ACTION MODE</p>
-    <h2 id="action-limit-title">Daily Free Limit Reached</h2>
-    <p>You’ve used your 1M free Action Mode tokens for today. Your allowance resets at 00:00 UTC.</p>
+    {#if reason === "code"}
+      <p class="eyebrow">YOUR FIRMWARE IS READY</p>
+      <h2 id="action-limit-title">HardcoreAI just wrote your code</h2>
+      <p>Review the generated files in the chat, then build and flash when you're ready.</p>
+    {:else}
+      <p class="eyebrow">FREE ACTION MODE</p>
+      <h2 id="action-limit-title">Daily Free Limit Reached</h2>
+      <p>You’ve used your {limitLabel} free Action Mode tokens for today. Your allowance resets at 00:00 UTC (05:30 IST).</p>
+    {/if}
     <p class="question">Would you be willing to pay for Hardcore AI to continue using the full platform?</p>
     <div class="choices">
       <button type="button" disabled={saving || saved} onclick={() => respond(true)}>YES</button>

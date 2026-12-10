@@ -1190,6 +1190,7 @@ def build_project_stream(project_id: str, board: str | None = None):
     except RuntimeError as exc:
         yield {"type": "done", "success": False, "returncode": 127,
                "firmware_path": None, "duration_s": 0.0,
+               "error_kind": "toolchain_missing",
                "output": f"Toolchain unavailable: {exc}"}
         return
 
@@ -1209,6 +1210,7 @@ def build_project_stream(project_id: str, board: str | None = None):
     except FileNotFoundError as exc:
         yield {"type": "done", "success": False, "returncode": 127,
                "firmware_path": None, "duration_s": 0.0,
+               "error_kind": "toolchain_missing",
                "output": f"Could not start PlatformIO: {exc}"}
         return
 

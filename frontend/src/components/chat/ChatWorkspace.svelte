@@ -318,6 +318,13 @@
     void actions.runFlash();
   }
 
+  // The description typed when the project was created starts the chat.
+  $: if (s.pendingChatDraft) {
+    const text = s.pendingChatDraft;
+    workspaceStore.update((st) => ({ ...st, pendingChatDraft: null }));
+    if (!input.trim()) draft(text);
+  }
+
   function draft(text: string) {
     input = text;
     tick().then(() => {
@@ -553,9 +560,13 @@
       researchStageLabel={RESEARCH_STAGE_LABEL[stage] || ""}
       todos={stage === "act" ? rstate?.todos || [] : []}
       researchTodos={researchMode ? rstate?.todos || [] : []}
-      threads={researchMode ? rstate?.contexts || [] : []}
+      threads={researchMode
+        ? (rstate?.contexts || []).map((t: any) => t.id === (rstate?.active_context_id || rstate?.contexts?.[0]?.id)
+            ? { ...t, messages: [...(t.messages || []), ...(r.pendingUser ? [{ role: "user", content: r.pendingUser }] : [])] }
+            : t)
+        : []}
       activeThreadId={rstate?.active_context_id || ""}
-      promptEfficiency={researchMode && !rstate?.free_research_checkpoint_completed ? rstate?.prompt_efficiency || null : null}
+      promptEfficiency={researchMode && !s.isPremium && !rstate?.free_research_checkpoint_completed ? rstate?.prompt_efficiency || null : null}
       onNewThread={newResearchThread}
       onSwitchThread={switchResearchThread}
       onDeleteThread={deleteResearchThread}

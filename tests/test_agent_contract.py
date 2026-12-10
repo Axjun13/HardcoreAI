@@ -773,3 +773,33 @@ def test_native_call_to_unknown_tool_is_a_parse_error():
                                   toolbox=tb, complete_fn=complete_fn))
     assert trace.final == "Done."
     assert any(s.get("call") == "parse_error" and "unknown tool" in s.get("result", "") for s in trace.steps)
+
+
+def test_yes_to_build_question_runs_the_build_first():
+    """Answering "Yes" to "Allow the build to run?" builds right away; the model
+    only reports the result instead of starting an open-ended run."""
+    run_phase, CodingToolbox = _import_agent()
+    tb = _toolbox(CodingToolbox)
+    events: list[dict] = []
+    seen_prompts: list[str] = []
+
+    async def fake(messages):
+        seen_prompts.append(str(messages[-1]["content"]))
+        return "The build could not run: no project is attached."
+
+    async def on_event(event):
+        events.append(event)
+
+    asyncio.run(run_phase(
+        phase="coding",
+        system_prompt="sys",
+        user_prompt="Yes",
+        messages=[{"role": "assistant", "content": "The agent wants to build (compile) the firmware. Allow the build to run?"}],
+        toolbox=tb,
+        complete_fn=fake,
+        on_event=on_event,
+    ))
+
+    assert events[0] == {"type": "call", "step": 1, "name": "build", "args": {}}
+    assert events[1]["type"] == "result" and events[1]["name"] == "build"
+    assert "already run" in seen_prompts[0]

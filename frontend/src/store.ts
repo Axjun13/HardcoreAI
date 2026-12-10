@@ -501,6 +501,8 @@ export type BuildOutcome = {
   firmwarePath: string | null;
   finishedAt: string;
   log: string[];
+  /** Plain-language cause when the build failed before compiling. */
+  reason?: string | null;
 };
 
 export type FlashOutcome = {
@@ -521,6 +523,12 @@ export const workspaceStore = writable({
   // the value carries which chat message the proposal belongs to so Allow/Reject
   // routes back to the shared proposal state and reflects in the chat panel.
   diffTabs: {} as Record<string, { path: string; msgId: string }>,
+  /** "Apply all" progress for one message's proposals. */
+  applyingProposals: null as { msgId: string; done: number; total: number } | null,
+  /** Text to put in the chat box once (e.g. the description typed at project creation). */
+  pendingChatDraft: null as string | null,
+  /** Premium accounts have no free-tier meters. */
+  isPremium: false,
   gitChanges: [] as { path: string; status: string }[],
   gitInfo: { is_repo: false, branch: null, detached: false, head_hash: null, short_hash: null } as GitInfo,
   gitBranches: [] as string[],
@@ -622,7 +630,10 @@ export const workspaceStore = writable({
   librariesLoading: false,
 });
 
-let agentAbortController: AbortController | null = null;
+// One agent run per project. A run keeps going (and keeps saving to its own
+// project) when the user opens another project; reopening re-attaches it.
+const agentAbortControllers = new Map<string, AbortController>();
+const liveAgentRuns = new Map<string, () => ChatMessage[]>();
 
 // Helper Actions for Store
 const _INTERFACE_CFG_TO_PROBE: Record<string, "ST-Link V2" | "J-Link" | "CMSIS-DAP"> = {
@@ -760,6 +771,13 @@ export const actions = {
       let history: ChatMessage[] = [];
       try {
         history = await api.getConversationHistory(id);
+        // An agent run for this project is still streaming: show its live
+        // messages, not the last saved snapshot.
+        const live = liveAgentRuns.get(String(id));
+        if (live) history = live();
+        // A reply saved mid-run whose run is gone (reload, closed tab) is no
+        // longer streaming; leaving the flag on would block new messages.
+        else history = history.map(m => m.streaming ? { ...m, streaming: false } : m);
         if (history.length === 0) {
           history = [
             {
@@ -1247,8 +1265,10 @@ export const actions = {
     actions.addBuildLog("Building firmware (PlatformIO)...");
 
     let done: any = null;
+    let sawCompilerLine = false;
     try {
       await api.streamBuild((event) => {
+        if (event.type === "line") sawCompilerLine = true;
         if (event.type === "status" || event.type === "line") {
           actions.addBuildLog(event.text ?? "");
         } else if (event.type === "done") {
@@ -1263,6 +1283,15 @@ export const actions = {
 
     if (done) {
       const finished = done;
+      const toolchainMissing = !done.success && (done.error_kind === "toolchain_missing" || done.returncode === 127);
+      const reason = toolchainMissing
+        ? "PlatformIO (the compiler toolchain) is not installed or could not be set up on this computer, so the code was not compiled. Your code is unchanged. Install it with \"pip install platformio\" and build again."
+        : (!done.success && !sawCompilerLine ? "The build stopped before the compiler ran. See Build Output for the reason." : null);
+      // The cause is in the final event, not in streamed lines: show it.
+      if (!done.success && !sawCompilerLine && done.output) {
+        for (const line of String(done.output).split("\n").slice(-30)) actions.addBuildLog(line);
+      }
+      if (reason) actions.addBuildLog(reason);
       workspaceStore.update(s => ({
         ...s,
         lastBuild: {
@@ -1272,14 +1301,23 @@ export const actions = {
           firmwarePath: finished.firmware_path ?? null,
           finishedAt: new Date().toISOString(),
           log: [...s.buildLogs],
+          reason,
         },
       }));
       actions.addBuildLog(
         done.success
           ? `Build successful in ${done.duration_s}s.${done.firmware_path ? " -> " + done.firmware_path : ""}`
-          : `Build FAILED (exit ${done.returncode}).`
+          : toolchainMissing ? "Build FAILED: PlatformIO is not installed." : `Build FAILED (exit ${done.returncode}).`
       );
-      if (notifyAgent) actions.notifyAgentOfBuild(done);
+      // A missing toolchain is not a code problem: don't ask the agent to
+      // "fix" the firmware, tell the user what to install instead.
+      if (toolchainMissing) {
+        workspaceStore.update(s => ({ ...s, aiMessages: [...s.aiMessages, {
+          id: Math.random().toString(), sender: "ai",
+          text: "**The build could not run: PlatformIO is not installed on this computer.** Your code was not compiled, so this says nothing about whether it is correct. Install PlatformIO (`pip install platformio`, or the PlatformIO IDE extension) and click Rebuild.",
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        } as ChatMessage] }));
+      } else if (notifyAgent) actions.notifyAgentOfBuild(done);
     }
   },
 
@@ -1758,14 +1796,40 @@ export const actions = {
   },
 
   approveAllProposals: async (msgId: string) => {
-    let pending: string[] = [];
+    let pending: FileProposal[] = [];
+    let projectId: string | null = null;
     workspaceStore.update(s => {
+      projectId = s.activeProjectId;
       const m = s.aiMessages.find(x => x.id === msgId);
-      pending = (m?.proposals || []).filter(p => p.decision === "pending").map(p => p.path);
+      pending = (m?.proposals || []).filter(p => p.decision === "pending");
       return s;
     });
-    for (const path of pending) {
-      await actions.approveProposal(msgId, path);
+    if (!projectId || pending.length === 0) return;
+    const pid: string = projectId;
+    // @ts-ignore - debounce handle is parked on window by updateFileContent
+    clearTimeout(window.__saveTimeout);
+    const total = pending.length;
+    let done = 0;
+    workspaceStore.update(s => ({ ...s, applyingProposals: { msgId, done, total } }));
+    // Write every file at once, then refresh the editor and git status once,
+    // instead of a full refresh after each file.
+    await Promise.all(pending.map(async (proposal) => {
+      try {
+        if (proposal.deleted) await api.deleteFile(pid, proposal.path);
+        else await api.upsertFile(pid, proposal.path, proposal.code, proposal.language || "c");
+        actions._setProposalDecision(msgId, proposal.path, "allowed");
+      } catch (e) {
+        console.error("Failed to apply proposal", proposal.path, e);
+      } finally {
+        done += 1;
+        workspaceStore.update(s => ({ ...s, applyingProposals: { msgId, done, total } }));
+      }
+    }));
+    try {
+      await actions.refreshProjectFiles(pid);
+      actions.loadGitStatus();
+    } finally {
+      workspaceStore.update(s => ({ ...s, applyingProposals: null }));
     }
   },
 
@@ -1810,11 +1874,13 @@ export const actions = {
   },
 
   cancelAiMessage: () => {
-    if (agentAbortController) {
-      agentAbortController.abort();
-      agentAbortController = null;
-    }
     workspaceStore.update(s => {
+      const pid = String(s.activeProjectId || "");
+      const controller = agentAbortControllers.get(pid);
+      if (controller) {
+        controller.abort();
+        agentAbortControllers.delete(pid);
+      }
       const msgs = s.aiMessages.map(m => {
         if (m.streaming) {
           return { ...m, streaming: false, text: m.text || "Generation cancelled by user." };
@@ -1873,6 +1939,33 @@ export const actions = {
       api.saveConversationHistory(projectId, currentMsgs).catch(console.error);
     }
       
+    const runProjectId = String(projectId || "");
+    let runMsgs: ChatMessage[] = [];
+    workspaceStore.subscribe(s => { runMsgs = s.aiMessages; })();
+    let aiMsgId = "";
+    // Apply a change to this run's message list. While the run's project is
+    // open the store is the source of truth; once the user opens another
+    // project, the run keeps its own copy so nothing is lost or misfiled.
+    const updateRun = (fn: (msgs: ChatMessage[]) => ChatMessage[]) => {
+      let handled = false;
+      workspaceStore.update(s => {
+        if (String(s.activeProjectId || "") !== runProjectId) return s;
+        handled = true;
+        runMsgs = fn(s.aiMessages);
+        return { ...s, aiMessages: runMsgs };
+      });
+      if (!handled) runMsgs = fn(runMsgs);
+    };
+
+    // Save progress while streaming, so a closed tab or reload keeps it.
+    let lastRunSave = Date.now();
+    const saveRunProgress = (force = false) => {
+      if (!runProjectId || runMsgs.length === 0) return;
+      if (!force && Date.now() - lastRunSave < 8000) return;
+      lastRunSave = Date.now();
+      api.saveConversationHistory(runProjectId, runMsgs).catch(console.error);
+    };
+
     try {
       let history: any[] = [];
       let currentPhase: string | undefined = undefined;
@@ -1915,36 +2008,39 @@ export const actions = {
 
       // --- Real agent run over SSE ---
       // Insert a live placeholder AI message that we mutate as events arrive.
-      const aiMsgId = Math.random().toString();
+      aiMsgId = Math.random().toString();
       const agentRunId = crypto.randomUUID();
-      workspaceStore.update(s => ({
-        ...s,
-        aiWaiting: false,            // dots handled by the streaming placeholder now
-        agentContextStatus: null,
-        aiMessages: [...s.aiMessages, {
+      workspaceStore.update(s => {
+        runMsgs = [...s.aiMessages, {
           id: aiMsgId, sender: "ai", text: "",
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           steps: [], thinking: "", thinkingDone: false, thinkingCollapsed: false,
           streaming: true, submitted: false,
           agentRunId,
-        } as ChatMessage],
-      }));
+        } as ChatMessage];
+        return {
+          ...s,
+          aiWaiting: false,            // dots handled by the streaming placeholder now
+          agentContextStatus: null,
+          aiMessages: runMsgs,
+        };
+      });
+      if (runProjectId) liveAgentRuns.set(runProjectId, () => runMsgs);
 
       // Mutate the placeholder message in place by id.
       const patchAiMsg = (fn: (m: ChatMessage) => void) => {
-        workspaceStore.update(s => {
-          const msgs = s.aiMessages.map(m => {
-            if (m.id !== aiMsgId) return m;
-            const copy: ChatMessage = { ...m, steps: [...(m.steps || [])] };
-            fn(copy);
-            return copy;
-          });
-          return { ...s, aiMessages: msgs };
-        });
+        updateRun(msgs => msgs.map(m => {
+          if (m.id !== aiMsgId) return m;
+          const copy: ChatMessage = { ...m, steps: [...(m.steps || [])] };
+          fn(copy);
+          return copy;
+        }));
+        saveRunProgress();
       };
 
       let sawAnyEvent = false;
-      agentAbortController = new AbortController();
+      const runController = new AbortController();
+      if (runProjectId) agentAbortControllers.set(runProjectId, runController);
       let autoApplyPromise: Promise<void> | null = null;
       await api.streamAgent(cleanText, (ev: any) => {
         sawAnyEvent = true;
@@ -2089,6 +2185,11 @@ export const actions = {
               m.streaming = false;
               m.thinkingDone = true;
               m.thinkingCollapsed = true;
+              // The one-time "would you pay?" question is asked once the agent
+              // has actually generated code (App.svelte decides if it shows).
+              if ((m.steps as AgentStep[] | undefined)?.some(st => st.kind === "code" || st.kind === "proposal")) {
+                window.setTimeout(() => window.dispatchEvent(new CustomEvent("hardcoreai:code-generated")), 1500);
+              }
               if (m.status !== "waiting_for_user" && m.status !== "waiting_for_approval") {
                 const f = finalizeFields(ev.status, ev.final, ev.question, ev.options);
                 m.text = m.text?.trim() || f.text;
@@ -2128,7 +2229,7 @@ export const actions = {
             }
             break;
         }
-      }, history, currentPhase, selectedProvider, buildOutput, agentAbortController.signal, autoApprove, agentRunId);
+      }, history, currentPhase, selectedProvider, buildOutput, runController.signal, autoApprove, agentRunId);
 
       // Do not finalize/persist the response while its auto-approved file writes
       // are still in flight. This makes the toggle reliably cover every proposal
@@ -2140,48 +2241,52 @@ export const actions = {
 
       // Finalize: ensure streaming flag is cleared and persist history.
       let queuedFollowup: string | null = null;
-      agentAbortController = null;
+      if (agentAbortControllers.get(runProjectId) === runController) agentAbortControllers.delete(runProjectId);
+      updateRun(msgs => msgs.map(m => {
+        if (m.id !== aiMsgId) return m;
+        const copy = { ...m, streaming: false };
+        if (
+          !copy.text?.trim()
+          && (!copy.status || copy.status === "completed")
+          && !(copy.steps || []).some(step => step.kind === "error")
+        ) {
+          copy.text = sawAnyEvent ? "Done." : "I successfully completed your request.";
+        }
+        return copy;
+      }));
+      liveAgentRuns.delete(runProjectId);
+      saveRunProgress(true);
       workspaceStore.update(s => {
-        const msgs = s.aiMessages.map(m => {
-          if (m.id !== aiMsgId) return m;
-          const copy = { ...m, streaming: false };
-          if (
-            !copy.text?.trim()
-            && (!copy.status || copy.status === "completed")
-            && !(copy.steps || []).some(step => step.kind === "error")
-          ) {
-            copy.text = sawAnyEvent ? "Done." : "I successfully completed your request.";
-          }
-          return copy;
-        });
+        if (String(s.activeProjectId || "") !== runProjectId) return s;
         queuedFollowup = s.queuedAiFollowup?.trim() || null;
-        if (projectId) api.saveConversationHistory(projectId, msgs).catch(console.error);
-        return { ...s, aiMessages: msgs, aiWaiting: false, queuedAiFollowup: null };
+        return { ...s, aiWaiting: false, queuedAiFollowup: null };
       });
       if (queuedFollowup) {
         window.setTimeout(() => actions.sendAiMessage(queuedFollowup!), 0);
       }
     } catch (e: any) {
       if (e.name === 'AbortError') {
+        // Stopped by the user: keep whatever the agent produced so far.
+        updateRun(msgs => msgs.map(m => m.id === aiMsgId
+          ? { ...m, streaming: false, text: m.text || "Generation cancelled by user." }
+          : m));
+        liveAgentRuns.delete(runProjectId);
+        saveRunProgress(true);
         return;
       }
-      workspaceStore.update(s => {
-        const errorMsg: ChatMessage = {
-          id: Math.random().toString(),
-          sender: "ai",
-          text: `❌ **Error connecting to agent:** ${e.message}`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        };
-        const updatedMsgs = [...s.aiMessages, errorMsg];
-        if (projectId) {
-          api.saveConversationHistory(projectId, updatedMsgs).catch(console.error);
-        }
-        return {
-          ...s,
-          aiMessages: updatedMsgs,
-          aiWaiting: false
-        };
-      });
+      const errorMsg: ChatMessage = {
+        id: Math.random().toString(),
+        sender: "ai",
+        text: `❌ **Error connecting to agent:** ${e.message}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      updateRun(msgs => [
+        ...msgs.map(m => m.id === aiMsgId ? { ...m, streaming: false } : m),
+        errorMsg,
+      ]);
+      liveAgentRuns.delete(runProjectId);
+      saveRunProgress(true);
+      workspaceStore.update(s => String(s.activeProjectId || "") === runProjectId ? { ...s, aiWaiting: false } : s);
     }
   },
 

@@ -139,39 +139,14 @@ def _begin_research_prompt(state: dict[str, Any], user_id: str, project_id: str)
         state.clear()
         state.update(persisted)
         _clear_checkpoint_for_premium(state, user_id, project_id)
-        if is_premium(user_id):
-            return False
-        if state.get("free_research_checkpoint_pending"):
-            raise HTTPException(
-                status_code=403,
-                detail="Research is paused. Answer ‘Would you pay for this software?’ to continue.",
-            )
-        if state.get("free_research_checkpoint_completed"):
-            return False
-        count = int(state.get("research_prompt_count") or 0) + 1
-        state["research_prompt_count"] = count
-        reached = count * 100 >= FREE_RESEARCH_CHECKPOINT_PERCENT * FREE_RESEARCH_PROMPT_ALLOWANCE
-        if reached:
-            state["free_research_checkpoint_pending"] = True
-            state["free_research_checkpoint_reached_at"] = datetime.now(timezone.utc).isoformat()
+        # Research is never paused any more: the "would you pay?" question is
+        # asked once per account after the agent has generated code (see the
+        # profile willingness endpoints). Release projects paused by the old
+        # research checkpoint, and keep counting prompts for the meter.
+        state["free_research_checkpoint_pending"] = False
+        state["research_prompt_count"] = int(state.get("research_prompt_count") or 0) + 1
         save_research_state(project_id, state)
-        if reached:
-            with db_session() as session:
-                session.execute(text("""INSERT INTO public.user_profiles
-                    (user_id, willingness_prompted_at, updated_at)
-                    VALUES (:id, now(), now())
-                    ON CONFLICT (user_id) DO UPDATE SET
-                      willingness_prompted_at=COALESCE(user_profiles.willingness_prompted_at, now()),
-                      updated_at=now()"""), {"id": user_id})
-                session.commit()
-            record_event(user_id, "willingness_prompt_shown", project_id,
-                         {"funnel": "free_research_checkpoint"})
-            record_event(user_id, "free_research_checkpoint_reached", project_id, {
-                "prompt_count": count,
-                "allowance": FREE_RESEARCH_PROMPT_ALLOWANCE,
-                "percent": FREE_RESEARCH_CHECKPOINT_PERCENT,
-            })
-        return reached
+        return False
 
 
 class IdeateRequest(BaseModel):

@@ -80,6 +80,21 @@ async def _require_public_image_url(url: str) -> None:
     _require_public_addresses(addresses)
 
 
+def _placeholder_svg(name: str) -> bytes:
+    """A small neutral chip image with the part's initials."""
+    from html import escape
+
+    words = [w for w in str(name).replace("-", " ").split() if w]
+    initials = escape("".join(w[0] for w in words[:2]).upper() or "?")
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">'
+        '<rect x="1" y="1" width="118" height="78" rx="8" fill="#1f2328" stroke="#3a3f46"/>'
+        '<rect x="38" y="18" width="44" height="44" rx="4" fill="#2d333b" stroke="#57606a"/>'
+        f'<text x="60" y="45" font-family="sans-serif" font-size="14" fill="#c9d1d9" text-anchor="middle">{initials}</text>'
+        "</svg>"
+    ).encode("utf-8")
+
+
 async def _fetch_component_image(url: str) -> tuple[bytes, str]:
     """Fetch a bounded image while validating every redirect destination."""
     current_url = url
@@ -188,7 +203,18 @@ async def get_component_image(component_id: str) -> Response:
     if not component or not component.thumbnail.startswith(("https://", "http://")):
         raise HTTPException(status_code=404, detail="Component image not found")
 
-    content, media_type = await _fetch_component_image(component.thumbnail)
+    try:
+        content, media_type = await _fetch_component_image(component.thumbnail)
+    except (HTTPException, httpx.HTTPError) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code in (400, 403, 404):
+            raise
+        # The image host refused or failed (hotlink protection, timeouts, bad
+        # content). Serve a neutral placeholder instead of a broken image.
+        return Response(
+            content=_placeholder_svg(component.name or component_id),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
+        )
     return Response(
         content=content,
         media_type=media_type,

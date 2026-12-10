@@ -142,12 +142,18 @@ function countLines(text: string | undefined) {
   return text.split("\n").length;
 }
 
-/** Files touched by the most recent agent run that produced any. */
+/** Every file the agent has touched in this chat, with its latest state.
+ *
+ * Counting only the newest message made "0 of 1 written" appear right after
+ * the user applied four files, because a later reply re-proposed one of them.
+ * The latest proposal for each path wins, across all messages.
+ */
 export function latestGeneratedFiles(messages: any[]): { files: GeneratedFile[]; streaming: boolean } {
-  for (let i = (messages || []).length - 1; i >= 0; i--) {
-    const m = messages[i];
+  const byPath = new Map<string, GeneratedFile>();
+  let lastAi: any = null;
+  for (const m of messages || []) {
     if (m.sender !== "ai") continue;
-    const byPath = new Map<string, GeneratedFile>();
+    lastAi = m;
     for (const step of m.steps || []) {
       if (step.kind === "code" && step.path) {
         byPath.set(step.path, { path: step.path, lines: countLines(step.code), state: "written", msgId: m.id });
@@ -161,16 +167,14 @@ export function latestGeneratedFiles(messages: any[]): { files: GeneratedFile[];
         });
       }
     }
-    if (byPath.size) {
-      const files = [...byPath.values()];
-      if (m.streaming && files.length) {
-        const last = files[files.length - 1];
-        if (last.state === "written") last.state = "writing";
-      }
-      return { files, streaming: !!m.streaming };
-    }
   }
-  return { files: [], streaming: false };
+  const files = [...byPath.values()];
+  const streaming = !!lastAi?.streaming;
+  if (streaming) {
+    const last = [...files].reverse().find((f) => f.msgId === lastAi.id);
+    if (last && last.state === "written") last.state = "writing";
+  }
+  return { files, streaming };
 }
 
 // ── Build metrics (parsed from real PlatformIO output) ────────────────────

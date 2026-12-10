@@ -19,34 +19,21 @@ def test_prompt_efficiency_is_derived_from_the_persisted_prompt_count():
     }
 
 
-def test_free_checkpoint_pauses_only_subsequent_prompts(monkeypatch):
-    saved: list[dict] = []
+def test_research_is_never_paused_for_free_users(monkeypatch):
+    """The pay question moved to after code generation: research keeps
+    counting prompts but never pauses, and old paused projects are released."""
     events: list[str] = []
-    class FakeSession:
-        def __enter__(self): return self
-        def __exit__(self, *_args): return False
-        def execute(self, *_args, **_kwargs): return None
-        def commit(self): return None
     monkeypatch.setattr(research_router, "is_premium", lambda _user_id: False)
     monkeypatch.setattr(research_router, "load_research_state", lambda _project_id: dict(state))
-    monkeypatch.setattr(research_router, "db_session", lambda: FakeSession())
-    monkeypatch.setattr(research_router, "save_research_state", lambda _project_id, state: saved.append(dict(state)))
+    monkeypatch.setattr(research_router, "save_research_state", lambda _project_id, _state: None)
     monkeypatch.setattr(research_router, "record_event", lambda _user_id, kind, *_args, **_kwargs: events.append(kind))
 
-    state = normalize_research_state({})
-    assert research_router._begin_research_prompt(state, "free-user", "101") is False
-    assert research_router._begin_research_prompt(state, "free-user", "101") is True
-    assert state["free_research_checkpoint_pending"] is True
-    assert "free_research_checkpoint_reached" in events
-
-    with pytest.raises(HTTPException, match="Research is paused"):
-        research_router._begin_research_prompt(state, "free-user", "101")
-
-    # YES and NO both clear the temporary gate; the workflow state itself is
-    # untouched and the user can continue with the normal phases.
-    state["free_research_checkpoint_pending"] = False
-    state["free_research_checkpoint_completed"] = True
-    assert research_router._begin_research_prompt(state, "free-user", "101") is False
+    state = normalize_research_state({"free_research_checkpoint_pending": True})
+    for _ in range(10):
+        assert research_router._begin_research_prompt(state, "free-user", "101") is False
+    assert state["free_research_checkpoint_pending"] is False
+    assert state["research_prompt_count"] == 10
+    assert "willingness_prompt_shown" not in events
     assert state["stage"] == "ideation"
 
 

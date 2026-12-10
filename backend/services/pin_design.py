@@ -33,6 +33,7 @@ _ARDUINO_328 = {
     # Serial Monitor, so serial parts get SoftwareSerial on free pins instead.
     "uart": [],
     "gpio": ["D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "A0", "A1", "A2", "A3"],
+    "analog": ["A0", "A1", "A2", "A3"],
     "reserved": {
         "D0": "USB serial RX (upload and Serial Monitor)",
         "D1": "USB serial TX (upload and Serial Monitor)",
@@ -50,6 +51,9 @@ BOARD_MAPS: dict[str, dict[str, Any]] = {
             {"name": "UART1 (remapped)", "TX": "GPIO26", "RX": "GPIO27"},
         ],
         "gpio": ["GPIO4", "GPIO5", "GPIO13", "GPIO14", "GPIO25", "GPIO32", "GPIO33", "GPIO15"],
+        # ADC1 only: ADC2 stops working while Wi-Fi is on. 34-39 are input-only,
+        # which is fine for an analog sensor output.
+        "analog": ["GPIO34", "GPIO35", "GPIO36", "GPIO39", "GPIO32", "GPIO33"],
         "reserved": {
             "GPIO1": "UART0 TX (USB serial console)",
             "GPIO3": "UART0 RX (USB serial console)",
@@ -224,6 +228,8 @@ def classify_pin(pin: dict[str, Any], protocols: list[str]) -> tuple[str, str]:
         return "power", ""
     if "ANODE" in tokens:
         return "gpio", "ANODE"
+    if tokens & {"AOUT", "AO", "ANALOG", "A_OUT"} or "ANALOG" in role_text:
+        return "analog", ""
     if has_spi and not has_i2c:
         if tokens & (_SPI_SCK | {"SCL"}):
             return "spi", "SCK"
@@ -424,6 +430,13 @@ def design_pin_assignments(board: dict[str, Any], verifications: list[dict[str, 
                 return pin
         return "UNRESOLVED"
 
+    def next_analog(owner: str) -> str:
+        for pin in (mapping or {}).get("analog", []):
+            if pin not in used:
+                claim(pin, owner)
+                return pin
+        return next_gpio(owner)
+
     def add(part, pin, board_pin, signal, protocol, bus="", extra_note=""):
         unresolved = board_pin == "UNRESOLVED"
         assignments.append({
@@ -487,6 +500,8 @@ def design_pin_assignments(board: dict[str, Any], verifications: list[dict[str, 
                     (uart_bus or {}).get("name", ""),
                     "No hardware UART left: use SoftwareSerial on these pins (fine up to about 38400 baud)." if soft
                     else "" if uart_bus else "No free UART left on this board for this part.")
+            elif kind == "analog":
+                add(part, pin, next_analog(f"{owner} analog"), "ANALOG", "ANALOG")
             else:
                 label = "chip select" if role == "CS" else "GPIO"
                 add(part, pin, next_gpio(f"{owner} {label}"), "GPIO", "GPIO")

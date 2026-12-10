@@ -648,6 +648,30 @@ async def run_phase(
     # Context compaction: when the window runs low, older tool steps are replaced
     # by a short summary so a long firmware run can keep going instead of asking
     # the user to start a new session. The original prompt is kept verbatim.
+    # "Yes" to "Allow the build to run?" means: build now. Run it before the
+    # model gets a turn, so the answer does exactly that instead of starting an
+    # open-ended run; the model then only reports or fixes what the build said.
+    if confirmed_action == "build" and "build" in specs_by_name:
+        step = 1
+        await emit({"type": "call", "step": step, "name": "build", "args": {}})
+        try:
+            build_result = str(await asyncio.to_thread(specs_by_name["build"].func, toolbox))
+        except Exception as exc:  # noqa: BLE001 — the model reports it
+            build_result = f"ERROR: {exc}"
+        trace.log_think_call(step, "The user approved the build.", "build", {}, build_result)
+        await emit({"type": "result", "step": step, "name": "build", "result": build_result})
+        messages[-1] = {
+            "role": "user",
+            "content": (
+                "Yes. The approved build has already run. Its result:\n"
+                f"{build_result}\n\n"
+                "Report the result to the user in two or three sentences. If it failed "
+                "because of errors in the code, fix them. If PlatformIO or the toolchain "
+                "is missing, say so and stop: that is not a code problem. Do not start "
+                "other work and do not build again unless you changed code."
+            ),
+        }
+
     prompt_index = len(messages) - 1
     original_prompt = str(messages[prompt_index].get("content") or "")
     summary_lines: list[str] = []

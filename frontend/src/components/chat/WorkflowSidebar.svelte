@@ -65,9 +65,10 @@
     }
     if (files.length || streaming) {
       const applied = files.filter((f) => f.state === "applied" || f.state === "written").length;
+      const pendingCount = files.filter((f) => f.state === "pending").length;
       out.push({
         label: streaming ? currentActivity || "Writing firmware" : "Files generated",
-        detail: `${applied} of ${files.length} written${files.some((f) => f.state === "pending") ? " · some await your approval" : ""}`,
+        detail: `${applied} of ${files.length} written${pendingCount ? ` · ${pendingCount} ${pendingCount === 1 ? "change awaits" : "changes await"} your approval` : ""}`,
         state: streaming ? "active" : files.length ? "done" : "todo",
       });
     }
@@ -133,7 +134,7 @@
       </div>
       {#each threads as t (t.id)}
         <div class="hc-thread-row" class:on={t.id === activeThreadId}>
-          <button type="button" class="nm" disabled={researching} onclick={() => onSwitchThread(t.id)} title={t.title}>{t.title || "Idea"}<small>{(t.messages || []).length} msgs</small></button>
+          <button type="button" class="nm" disabled={researching} onclick={() => onSwitchThread(t.id)} title={t.title}>{t.title || "Idea"}<small>{(t.messages || []).length} {(t.messages || []).length === 1 ? "msg" : "msgs"}</small></button>
           {#if threads.length > 1}
             <button type="button" class="hc-icon-btn" style="width:22px;height:22px" title="Delete thread" disabled={researching} onclick={() => confirmDeleteThread(t)}><Trash2 size={11} /></button>
           {/if}
@@ -170,7 +171,7 @@
       <div class="hc-metric"><span>Verified against a source</span><b>{verified} / {rows.length}</b></div>
       <div class="hc-metric"><span>Pins mapped</span><b>{pins}</b></div>
       <div class="hc-metric"><span>Datasheets missing</span><b class:warn={missingDatasheets > 0}>{missingDatasheets}</b></div>
-      <div class="hc-metric"><span>Conflicts</span><b class:warn={warnings > 0}>{warnings}</b></div>
+      <div class="hc-metric"><span>Warnings</span><b class:warn={warnings > 0}>{warnings}</b></div>
     </div>
     {#if missingParts.length}
       <div class="hc-side-missing">

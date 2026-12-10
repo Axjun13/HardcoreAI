@@ -810,3 +810,11 @@
 .ec-pane-divider:active {
   background: var(--accent-violet);
 }
+/* Project pin map (shown when no chip diagram exists for the board). */
+.ec-pinmap { padding: 16px 20px; overflow: auto; }
+.ec-pinmap-note { margin: 4px 0 12px; opacity: 0.75; font-size: 12.5px; }
+.ec-pinmap-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ec-pinmap-table th, .ec-pinmap-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--hc-line, rgba(127,127,127,0.25)); }
+.ec-pinmap-table th { font-weight: 600; opacity: 0.8; }
+.ec-pinmap-table .mono { font-family: var(--hc-mono, ui-monospace, monospace); }
+.ec-pinmap-table tr.unresolved td { color: var(--hc-warn, #c77700); }
