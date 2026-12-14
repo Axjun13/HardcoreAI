@@ -19,7 +19,7 @@ Only [.github/workflows/release.yml](../../.github/workflows/release.yml): on ta
 | Component | Hosted where | In repo? |
 |---|---|---|
 | Supabase (Auth + Postgres 17) | Supabase cloud | Schema yes; project config `supabase/config.toml` for local CLI |
-| HardcoreAI proxy (`/api/llm`, `/api/search`) | Vercel (`hardcoreai-proxy-server.vercel.app` default) | **No — private repo** |
+| HardcoreAI AI gateway (`/api/llm`, `/api/search`) | Render (`hardcoreai.onrender.com`, this repo's backend; was the private Vercel proxy until 2026-12-14) | Yes — `backend/api/routers/llm_gateway.py` |
 | Frontend hosting split (Vercel) + backend (Render) | Mentioned in `main.py`/`api.ts` comments as a possibility | No config present |
 
 ## Not present

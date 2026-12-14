@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrandLogo from "../shell/BrandLogo.svelte";
   // Editor-side Copilot: the same agent conversation as the Chat workspace,
   // scoped to the open file. Messages go through actions.sendAiMessage.
   import { tick } from "svelte";
@@ -31,7 +32,7 @@
 
 <aside class="hc-copilot" aria-label="Copilot">
   <div class="hc-copilot-head">
-    <span class="g">&gt;_</span> Copilot
+    <BrandLogo size={16} label="" /> Copilot
     <span class="f" title={file}>{file.split("/").pop() || ""}</span>
     <button type="button" class="hc-icon-btn" title="Hide Copilot" onclick={onClose}><X size={13} /></button>
   </div>

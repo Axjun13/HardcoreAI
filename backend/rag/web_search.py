@@ -31,9 +31,8 @@ import uuid
 
 from core.security import cloud_request_context, request_access_token
 
-CLOUD_PROXY_URL = os.getenv(
-    "HARDCOREAI_PROXY_URL",
-    "https://hardcoreai-proxy-server.vercel.app",
+CLOUD_PROXY_URL = (
+    os.getenv("HARDCOREAI_PROXY_URL", "").strip() or "https://hardcoreai.onrender.com"
 ).rstrip("/")
 
 

@@ -7,9 +7,9 @@
   --bg-tertiary: #121217;      /* Dialogs, tabs, inputs, cards */
   --border-color: #161622;     /* Subtle graphite borders for spacing */
   
-  --accent-violet: #86D98B;         /* Restrained engineering green */
-  --accent-violet-hover: #A0E6A4;
-  --accent-violet-muted: rgba(134, 217, 139, 0.09);
+  --accent-violet: #A99CF0;         /* HardcoreAI logo purple (dark theme) */
+  --accent-violet-hover: #BDB3F4;
+  --accent-violet-muted: rgba(169, 156, 240, 0.1);
   --accent-cyan: #06B6D4;           /* Secondary debug/device state color */
   --accent-cyan-muted: rgba(6, 182, 212, 0.12);
   
@@ -137,7 +137,7 @@
 .flash-confirm-session { display: flex; align-items: center; gap: 8px; color: #9ca7ad; font-size: 11px; }
 .flash-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .flash-confirm-actions button { padding: 8px 13px; border: 1px solid #303638; border-radius: 6px; background: #15191b; color: #d4dcdf; font: 12px var(--font-sans); cursor: pointer; }
-.flash-confirm-actions .flash-confirm-primary { border-color: #86d98b; background: #86d98b; color: #101511; font-weight: 600; }
+.flash-confirm-actions .flash-confirm-primary { border-color: var(--hc-accent, #a99cf0); background: var(--hc-accent, #a99cf0); color: var(--hc-accent-ink, #160f2e); font-weight: 600; }
 .flash-confirm-actions button:disabled { opacity: .4; cursor: default; }
 @media (max-width: 1000px) {
   .engineering-context-rail { flex-basis: 225px; padding: 22px 14px; }
@@ -159,9 +159,9 @@
   --bg-tertiary: #E2E8F0;      /* Dialogs, tabs, inputs */
   --border-color: #CBD5E1;     /* Soft slate borders */
   
-  --accent-violet: #377D41;         /* Accessible engineering green */
-  --accent-violet-hover: #256B31;
-  --accent-violet-muted: rgba(55, 125, 65, 0.10);
+  --accent-violet: #5B4BB0;         /* HardcoreAI logo purple (light theme) */
+  --accent-violet-hover: #4A3B98;
+  --accent-violet-muted: rgba(91, 75, 176, 0.10);
   --accent-cyan: #0891B2;           /* Darker cyan for text visibility */
   --accent-cyan-muted: rgba(8, 145, 178, 0.12);
   

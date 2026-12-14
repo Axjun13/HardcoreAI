@@ -1,6 +1,6 @@
 """Build the HardcoreAI Windows release: HardcoreAI-Setup-<version>.exe.
 
-    backend\\.venv\\Scripts\\python.exe packaging\\windows\\build_release.py [--out DIR] [--skip-frontend]
+    backend\\.venv\\Scripts\\python.exe packaging\\windows\\build_release.py [--out DIR]
 
 Steps (nothing is downloaded):
   1. stage/HardcoreAI/python    standalone CPython the backend venv is built on
@@ -121,19 +121,12 @@ def write_public_env(dst: Path) -> list[str]:
 
 
 def make_icon(path: Path) -> None:
-    """A simple app icon: the '>_' prompt mark on the brand green tile."""
-    from PIL import Image, ImageDraw, ImageFont
+    """The app icon: the colour HardcoreAI mark from branding/, every Windows size."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_brand_assets import square_icon
 
-    size = 256
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((8, 8, size - 8, size - 8), radius=52, fill=(158, 222, 125, 255))
-    try:
-        font = ImageFont.truetype("consolab.ttf", 120)
-    except OSError:
-        font = ImageFont.load_default()
-    d.text((size / 2, size / 2 + 4), ">_", font=font, fill=(17, 17, 17, 255), anchor="mm")
-    img.save(path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    square_icon(256, padding=0.04).save(
+        path, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)])
 
 
 def numeric(v: str) -> str:
@@ -141,11 +134,13 @@ def numeric(v: str) -> str:
     return ".".join(parts[:3]) + ".0"
 
 
-def compile_exe(out: Path, sources: list[Path], icon: Path, refs: list[str], defines: list[str] = ()) -> None:
+def compile_exe(out: Path, sources: list[Path], icon: Path, refs: list[str], defines: list[str] = (),
+                resources: dict[str, Path] | None = None) -> None:
     args = [str(CSC), "/nologo", "/target:winexe", "/optimize+", "/platform:anycpu",
             f"/out:{out}", f"/win32icon:{icon}"]
     args += [f"/reference:{r}" for r in refs]
     args += [f"/define:{d}" for d in defines]
+    args += [f"/resource:{path},{name}" for name, path in (resources or {}).items()]
     args += [str(s) for s in sources]
     res = subprocess.run(args, capture_output=True, text=True)
     if res.returncode != 0:
@@ -207,10 +202,11 @@ def main() -> int:
     forms = ["System.dll", "System.Drawing.dll", "System.Windows.Forms.dll"]
     compile_exe(app / "HardcoreAI.exe", [HERE / "Launcher.cs", build / "BuildInfo.cs"], icon, forms + ["System.Management.dll"])
     compile_exe(app / "Uninstall.exe", [HERE / "Installer.cs", build / "BuildInfo.cs"], icon,
-                forms + ["System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"], ["UNINSTALLER"])
+                forms + ["System.Management.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"], ["UNINSTALLER"])
     setup_stub = build / "Setup-stub.exe"
     compile_exe(setup_stub, [HERE / "Installer.cs", build / "BuildInfo.cs"], icon,
-                forms + ["System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"])
+                forms + ["System.Management.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"],
+                resources={"logo.png": REPO / "frontend" / "src" / "assets" / "brand" / "horizontal-color.png"})
 
     payload = build / "payload.zip"
     log("compressing the payload…")

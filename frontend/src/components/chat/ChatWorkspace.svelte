@@ -1,4 +1,7 @@
 <script lang="ts">
+  import BrandLogo from "../shell/BrandLogo.svelte";
+  import AttachmentTile from "./AttachmentTile.svelte";
+  import { withAttachments, splitAttachments, type Attachment } from "../../lib/attachments";
   // The primary, chat-first workspace — one conversation per project:
   //  • Research (idea → parts → datasheet verification → final review) runs
   //    through the Research endpoints until the plan is approved;
@@ -6,7 +9,7 @@
   //    builds and the flash gate.
   // Workflow cards and the right column are derived from real state only.
   import { tick } from "svelte";
-  import { workspaceStore, actions } from "../../store";
+  import { workspaceStore, actions, ragDocPending } from "../../store";
   import { ArrowUp, ArrowDown, Plus, FileText, X } from "lucide-svelte";
   import MessageView from "./MessageView.svelte";
   import ComponentsCard from "./ComponentsCard.svelte";
@@ -91,7 +94,7 @@
   $: streaming = s.aiMessages.some((m) => m.sender === "ai" && m.streaming);
   $: busy = researchMode ? r.loading : streaming;
   $: docs = classifyDocuments(s.ragDocuments);
-  $: uploading = s.ragDocuments.some((d) => d.status !== "Ready in Database");
+  $: uploading = s.ragDocuments.some(ragDocPending);
   $: rows = componentRows(rstate);
   $: missing = rows.filter((x) => x.needsUpload).map((x) => x.name);
   $: gen = latestGeneratedFiles(s.aiMessages);
@@ -187,9 +190,24 @@
     el.style.height = Math.min(180, el.scrollHeight) + "px";
   }
 
+  // Files added in the message box, shown as tiles until the message is sent.
+  let attachments: Attachment[] = [];
+
+  $: docsByName = new Map(s.ragDocuments.map((d) => [d.name, d]));
+  const docFor = (name: string) => docsByName.get(name);
+
+  function removeAttachment(file: Attachment) {
+    attachments = attachments.filter((a) => a.name !== file.name);
+    // Taking a file off the message also takes it out of the project's documents.
+    const doc = docFor(file.name);
+    if (doc) void actions.deleteRagDocument(doc.name);
+  }
+
   async function send() {
-    const text = input.trim();
-    if (!text || sending) return;
+    const typed = input.trim();
+    const files = attachments;
+    if ((!typed && !files.length) || sending) return;
+    const text = withAttachments(typed || "I've attached these documents.", files);
     sending = true;
     try {
       let routeToResearch = researchMode;
@@ -200,6 +218,7 @@
         routeToResearch = true;
       }
       input = "";
+      attachments = [];
       tagOpen = false;
       await tick();
       autosize();
@@ -265,7 +284,10 @@
       if (!ok) return;
       await loadResearch($workspaceStore.activeProjectId);
     }
+    const kind: Attachment["kind"] = pendingKind === "schematic" ? "schematic" : "datasheet";
+    attachments = [...attachments.filter((a) => !files.some((f) => f.name === a.name)), ...files.map((f) => ({ name: f.name, kind }))];
     for (const f of files) void actions.uploadDocument(f);
+    tick().then(() => textarea?.focus());
   }
 
   // Files open beside the chat (the Editor stays one click away in the panel).
@@ -345,9 +367,19 @@
 
 {#snippet researchBubble(m: { role: string; content: string })}
   {#if m.role === "user"}
-    <div class="hc-msg-user"><div class="hc-bubble">{m.content}</div></div>
+    {@const parts = splitAttachments(m.content)}
+    <div class="hc-msg-user">
+      {#if parts.files.length}
+        <div class="hc-tiles">
+          {#each parts.files as file (file.name)}
+            <AttachmentTile name={file.name} kind={file.kind} status={docsByName.get(file.name)?.status} error={docsByName.get(file.name)?.error || ""} />
+          {/each}
+        </div>
+      {/if}
+      {#if parts.text}<div class="hc-bubble">{parts.text}</div>{/if}
+    </div>
   {:else}
-    <div class="hc-msg-ai"><div class="hc-ai-mark" aria-hidden="true">&gt;_</div><div class="hc-ai-body"><div class="chat-markdown">{@html renderMarkdown(m.content)}</div></div></div>
+    <div class="hc-msg-ai"><div class="hc-ai-mark" aria-hidden="true"><BrandLogo size={14} label="" /></div><div class="hc-ai-body"><div class="chat-markdown">{@html renderMarkdown(m.content)}</div></div></div>
   {/if}
 {/snippet}
 
@@ -357,7 +389,7 @@
       {#if !projectId || !hasConversation}
         <div class="hc-landing">
           <div>
-            <div class="hc-landing-mark" aria-hidden="true">&gt;_</div>
+            <div class="hc-landing-mark" aria-hidden="true"><BrandLogo size={44} label="" /></div>
             <h1>What are we bringing up today?</h1>
             <p>Describe the board. HardcoreAI reads your datasheets and schematic, writes the firmware, and proves it on the hardware in front of you.</p>
           </div>
@@ -373,12 +405,12 @@
             {@render researchBubble(m)}
           {/each}
           {#if researchMode && !rMsgs.length && !r.pendingUser}
-            <div class="hc-msg-ai"><div class="hc-ai-mark" aria-hidden="true">&gt;_</div><div class="hc-ai-body hc-muted">New research thread. Describe the next idea or variant — your other threads stay in the panel on the right.</div></div>
+            <div class="hc-msg-ai"><div class="hc-ai-mark" aria-hidden="true"><BrandLogo size={14} label="" /></div><div class="hc-ai-body hc-muted">New research thread. Describe the next idea or variant — your other threads stay in the panel on the right.</div></div>
           {/if}
           {#if researchMode && r.pendingUser}
             {@render researchBubble({ role: "user", content: r.pendingUser })}
             <div class="hc-msg-ai">
-              <div class="hc-ai-mark" aria-hidden="true">&gt;_</div>
+              <div class="hc-ai-mark" aria-hidden="true"><BrandLogo size={14} label="" /></div>
               <div class="hc-ai-body">
                 {#if r.streamingText}
                   <div class="chat-markdown">{@html renderMarkdown(r.streamingText)}</div>
@@ -431,7 +463,7 @@
               {/if}
             {/each}
             {#if s.aiWaiting && !streaming}
-              <div class="hc-msg-ai"><div class="hc-ai-mark">&gt;_</div><div class="hc-ai-body"><div class="hc-working"><i></i>Thinking…</div></div></div>
+              <div class="hc-msg-ai"><div class="hc-ai-mark" aria-hidden="true"><BrandLogo size={14} label="" /></div><div class="hc-ai-body"><div class="hc-working"><i></i>Thinking…</div></div></div>
             {/if}
             {#if stage === "act" && !agentHasUser && !streaming}
               <div class="hc-actions">
@@ -508,6 +540,13 @@
             {/each}
           </div>
         {/if}
+        {#if attachments.length}
+          <div class="hc-tiles">
+            {#each attachments as file (file.name)}
+              <AttachmentTile name={file.name} kind={file.kind} status={docsByName.get(file.name)?.status ?? "Uploading..."} error={docsByName.get(file.name)?.error || ""} onRemove={() => removeAttachment(file)} />
+            {/each}
+          </div>
+        {/if}
         <textarea bind:this={textarea} bind:value={input} rows="1" {placeholder} oninput={onInput} onkeydown={onKey}></textarea>
         <div class="hc-composer-row">
           <button type="button" class="hc-attach" onclick={() => pickFiles("datasheet")} title="Add datasheets or reference manuals (PDF/TXT)"><Plus size={13} /> Datasheets</button>
@@ -527,7 +566,7 @@
           {:else if researchMode && r.loading}
             <button type="button" class="hc-btn sm" onclick={cancelResearch}>Stop</button>
           {/if}
-          <button type="submit" class="hc-send" disabled={!input.trim() || sending} title={busy ? "Send when the current reply finishes" : "Send"}><ArrowUp size={15} /></button>
+          <button type="submit" class="hc-send" disabled={(!input.trim() && !attachments.length) || sending} title={busy ? "Send when the current reply finishes" : "Send"}><ArrowUp size={15} /></button>
         </div>
       </form>
       <input bind:this={fileInput} class="hc-hidden-input" type="file" multiple accept=".pdf,.txt" onchange={onFiles} aria-label="Upload {pendingKind} documents" />

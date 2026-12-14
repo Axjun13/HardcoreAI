@@ -3,6 +3,8 @@
 // under E2E_ROOT, test sign-in, separate ports. Never touches backend/.env's
 // database or the user's projects.
 //   node scripts/e2e.mjs backend    -> FastAPI on 62118
+//   node scripts/e2e.mjs backend --no-ai  -> same, with every AI call failing
+//        fast (no paid requests): for testing the UI's "model unavailable" paths
 //   node scripts/e2e.mjs frontend   -> Vite on 32116 (signed in as the test user)
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -23,6 +25,9 @@ if (which === "backend") {
     HARDCOREAI_DATA_DIR: resolve(e2eRoot, "data"),
     HARDCOREAI_PROJECTS_DIR: resolve(e2eRoot, "projects"),
     ALLOW_TEST_TOKEN: "1",
+    ...(process.argv.includes("--no-ai")
+      ? { HARDCOREAI_LLM: "proxy", HARDCOREAI_PROXY_URL: "http://127.0.0.1:9" }
+      : {}),
   };
 } else if (which === "frontend") {
   cwd = resolve(root, "frontend");

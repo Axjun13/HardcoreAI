@@ -31,8 +31,8 @@ cd ..; backend\.venv\Scripts\python.exe packaging\windows\build_release.py
 
 ## Before publishing (needs a person)
 
-- [ ] **Supabase:** add `http://127.0.0.1:62180/` to the allowed redirect URLs, then sign in with Google and with GitHub in the installed app (OPEN-01).
-- [ ] **Proxy:** confirm the cloud proxy accepts requests from the desktop app. Run one agent request and one research search signed in (`docs/cloud-integration-checklist.md`, steps 4–6).
+- [x] **Supabase sign-in** works in the installed app (OPEN-01, confirmed by the owner 2026-12-14). Still worth trying the other provider (Google or GitHub) once.
+- [ ] **Render AI gateway:** deploy the backend to Render with `PYTHON_VERSION=3.12.13` and `GEMINI_API_KEY` (`docs/cloud-integration-checklist.md`, "Render deployment"). Then, signed in to the installed app, send one research message and one agent request.
 - [ ] **Code signing:** sign `HardcoreAI.exe`, `Uninstall.exe` and the setup exe. Unsigned builds trigger SmartScreen (OPEN-03).
 - [ ] **Graphical wizard:** run the setup without `/S` once. Check the folder choice, the desktop-shortcut box and "Start when finished" (OPEN-13).
 - [ ] **First build on a clean PC:** create a project, pick the Arduino Uno and Build. This downloads PlatformIO and the AVR toolchain (OPEN-14).

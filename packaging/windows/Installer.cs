@@ -50,7 +50,35 @@ namespace HardcoreAI.Setup
 
         public static string UserDataDir()
         {
+            // Same rule as the launcher: HARDCOREAI_USER_DIR moves all user data.
+            string custom = Environment.GetEnvironmentVariable("HARDCOREAI_USER_DIR");
+            if (!string.IsNullOrEmpty(custom)) return Path.GetFullPath(custom);
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HardcoreAI");
+        }
+
+        /// <summary>The app window: Edge processes using HardcoreAI's own profile folder.
+        /// They run from Edge's folder, so the install-folder check does not see them,
+        /// and they lock files in the user data folder.</summary>
+        static List<Process> AppWindowProcesses()
+        {
+            List<Process> found = new List<Process>();
+            string profile = Path.Combine(UserDataDir(), "window").TrimEnd('\\');
+            try
+            {
+                using (System.Management.ManagementObjectSearcher search = new System.Management.ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'msedge.exe'"))
+                {
+                    foreach (System.Management.ManagementObject row in search.Get())
+                    {
+                        string cmd = row["CommandLine"] as string;
+                        if (cmd == null || cmd.IndexOf(profile, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        try { found.Add(Process.GetProcessById(Convert.ToInt32(row["ProcessId"]))); }
+                        catch (Exception) { } // already gone
+                    }
+                }
+            }
+            catch (Exception) { } // WMI unavailable: nothing more we can find
+            return found;
         }
 
         public static string StartMenuShortcut()
@@ -79,6 +107,7 @@ namespace HardcoreAI.Setup
                 }
                 catch (Exception) { } // other users' / protected processes
             }
+            running.AddRange(AppWindowProcesses());
             if (running.Count == 0) return true;
             if (!silent && MessageBox.Show("HardcoreAI is running. Close it and continue?", AppName,
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
@@ -344,11 +373,46 @@ namespace HardcoreAI.Setup
             Font = new Font("Segoe UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch (Exception) { }
 
-            Label title = new Label();
-            title.Text = "Install HardcoreAI " + BuildInfo.Version;
-            title.Font = new Font("Segoe UI", 14f, FontStyle.Bold);
-            title.AutoSize = true;
-            title.Location = new Point(20, 16);
+            // Header: the HardcoreAI logo (embedded by build_release.py) and the
+            // version; the plain title text if the logo is missing.
+            Control title;
+            Image logo = null;
+            try
+            {
+                Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("logo.png");
+                if (res != null) logo = Image.FromStream(res);
+            }
+            catch (Exception) { logo = null; }
+            if (logo != null)
+            {
+                Panel header = new Panel();
+                header.Location = new Point(20, 12);
+                header.Size = new Size(480, 34);
+                PictureBox pic = new PictureBox();
+                pic.Image = logo;
+                pic.SizeMode = PictureBoxSizeMode.Zoom;
+                int w = (int)Math.Round(logo.Width * 30.0 / logo.Height);
+                pic.Size = new Size(w, 30);
+                pic.Location = new Point(0, 2);
+                Label ver = new Label();
+                ver.Text = "Setup " + BuildInfo.Version;
+                ver.Font = new Font("Segoe UI", 10f);
+                ver.ForeColor = SystemColors.GrayText;
+                ver.AutoSize = true;
+                ver.Location = new Point(w + 12, 10);
+                header.Controls.Add(pic);
+                header.Controls.Add(ver);
+                title = header;
+            }
+            else
+            {
+                Label text = new Label();
+                text.Text = "Install HardcoreAI " + BuildInfo.Version;
+                text.Font = new Font("Segoe UI", 14f, FontStyle.Bold);
+                text.AutoSize = true;
+                text.Location = new Point(20, 16);
+                title = text;
+            }
 
             Label intro = new Label();
             intro.Text = "HardcoreAI installs for your Windows account only (no administrator rights needed).\n" +
@@ -490,7 +554,15 @@ namespace HardcoreAI.Setup
                 foreach (string lnk in new[] { Common.StartMenuShortcut(), Common.DesktopShortcut() })
                     try { if (File.Exists(lnk)) File.Delete(lnk); } catch (Exception) { }
                 Registry.CurrentUser.DeleteSubKeyTree(Common.UninstallKey, false);
-                if (purge && Directory.Exists(Common.UserDataDir())) Directory.Delete(Common.UserDataDir(), true);
+                if (purge && Directory.Exists(Common.UserDataDir()))
+                {
+                    // A just-closed window can hold files for a moment: retry briefly.
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        try { Directory.Delete(Common.UserDataDir(), true); break; }
+                        catch (Exception) { if (attempt >= 9) throw; Thread.Sleep(500); }
+                    }
+                }
                 if (!silent) MessageBox.Show("HardcoreAI was removed." + (purge ? "" : "\n\nYour projects and settings were kept in\n" + Common.UserDataDir()), "HardcoreAI");
             }
             catch (Exception ex)

@@ -224,7 +224,13 @@
             <div class="doc-meta">
               <span>{doc.size}</span>
               <span class="dot-separator">•</span>
-              <span>{doc.chunks > 0 ? `${doc.chunks} chunks` : 'Processing...'}</span>
+              {#if doc.status === "Ready in Database"}
+                <span>{doc.chunks > 0 ? `${doc.chunks.toLocaleString()} chunks` : "Indexed"}</span>
+              {:else if doc.status === "Failed" || doc.status === "No text"}
+                <span class="doc-error" title={doc.error || ""}>{doc.error || "Could not be indexed"}</span>
+              {:else}
+                <span>{doc.status === "Uploading..." ? "Uploading…" : "Indexing, usually under a minute…"}</span>
+              {/if}
               {#if doc.tokens > 0}
                 <span class="dot-separator">•</span>
                 <span style="color: var(--accent-cyan);">{doc.tokens.toLocaleString()} tokens</span>
@@ -242,8 +248,12 @@
           <div class="doc-status-cell">
             {#if doc.status === "Ready in Database"}
               <span class="status-badge ready">Ready</span>
+            {:else if doc.status === "Failed"}
+              <span class="status-badge failed" title={doc.error || ""}>Failed</span>
+            {:else if doc.status === "No text"}
+              <span class="status-badge failed" title={doc.error || ""}>No text</span>
             {:else}
-              <span class="status-badge processing">{doc.status}</span>
+              <span class="status-badge processing">{doc.status === "Uploading..." ? "Uploading" : "Indexing"}</span>
             {/if}
           </div>
           <button 
@@ -717,9 +727,23 @@
   }
 
   .status-badge.ready {
-    background: rgba(16, 185, 129, 0.08);
-    color: var(--accent-success);
-    border: 1px solid rgba(16, 185, 129, 0.2);
+    background: var(--hc-accent-soft);
+    color: var(--hc-accent);
+    border: 1px solid color-mix(in srgb, var(--hc-accent) 30%, transparent);
+  }
+
+  .status-badge.failed {
+    background: rgba(239, 68, 68, 0.08);
+    color: var(--hc-red, #ef4444);
+    border: 1px solid rgba(239, 68, 68, 0.25);
+  }
+
+  .doc-error {
+    color: var(--hc-red, #ef4444);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 360px;
   }
 
   .status-badge.processing {

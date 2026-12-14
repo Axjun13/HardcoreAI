@@ -1,4 +1,7 @@
 <script lang="ts">
+  import BrandLogo from "../shell/BrandLogo.svelte";
+  import AttachmentTile from "./AttachmentTile.svelte";
+  import { splitAttachments } from "../../lib/attachments";
   // Renders one agent conversation message. Shared by the Chat workspace
   // (compact proposal rows) and the Editor Copilot (inline diffs). All
   // actions route to the existing store actions — no local simulation.
@@ -71,10 +74,21 @@
   <!-- Automatic instructions the app sends on the user's behalf. -->
   <div class="hc-trace-line" title={msg.text}><span class="k">✓</span><span class="v" style="font-family:var(--hc-font);font-size:12.5px">{internalLabel(msg.text)}</span></div>
 {:else if msg.sender === "user"}
-  <div class="hc-msg-user"><div class="hc-bubble">{msg.text}</div></div>
+  {@const parts = splitAttachments(msg.text)}
+  <div class="hc-msg-user">
+    {#if parts.files.length}
+      <div class="hc-tiles">
+        {#each parts.files as file (file.name)}
+          {@const doc = $workspaceStore.ragDocuments.find((d) => d.name === file.name)}
+          <AttachmentTile name={file.name} kind={file.kind} status={doc?.status} error={doc?.error || ""} />
+        {/each}
+      </div>
+    {/if}
+    {#if parts.text}<div class="hc-bubble">{parts.text}</div>{/if}
+  </div>
 {:else}
   <div class="hc-msg-ai">
-    <div class="hc-ai-mark" aria-hidden="true">&gt;_</div>
+    <div class="hc-ai-mark" aria-hidden="true"><BrandLogo size={14} label="" /></div>
     <div class="hc-ai-body">
       {#if traceSteps.length}
         <div class="hc-trace">

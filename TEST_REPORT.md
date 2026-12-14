@@ -6,7 +6,7 @@ Everything below was run on the development PC (Windows 11, 16 GB RAM). Nothing 
 
 | Suite | Result |
 |---|---|
-| Backend + integration (`pytest tests`) | **1,875 passed, 2 skipped, 0 failed** (2 min 45 s) |
+| Backend + integration (`pytest tests`) | **1,896 passed, 2 skipped, 0 failed** (re-run 2026-12-14 after the Render gateway, logo, document-status and palette changes) |
 | Frontend type check (`svelte-check --threshold error`) | 0 errors, 3 warnings (accessibility, OPEN-10) |
 | Frontend production build (`vite build`) | passes, but only with the Node heap capped at 1.8 GB on this PC (OPEN-08) |
 

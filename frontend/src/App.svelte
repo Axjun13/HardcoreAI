@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrandLogo from "./components/shell/BrandLogo.svelte";
   // HardcoreAI shell — chat-first. This file only wires views together and
   // owns project lifecycle + dialogs; every operation goes through the
   // existing store actions / API client (no backend contract changes).
@@ -509,8 +510,7 @@
 {#if !$authState.user}
   <main class="hc-auth" aria-live="polite">
     <section class="hc-auth-card">
-      <div class="hc-landing-mark" aria-hidden="true">&gt;_</div>
-      <h1>HardcoreAI</h1>
+      <div class="hc-auth-logo"><BrandLogo variant="vertical" size={104} /></div>
       {#if $authState.loading}
         <p>Restoring your secure session…</p>
       {:else}

@@ -46,6 +46,32 @@ def _user_idea_messages(conversation: str) -> list[str]:
     return labelled or ([conversation.strip()] if conversation.strip() else [])
 
 
+def idea_confirmation_message(evaluation: dict[str, Any], conversation: str) -> str:
+    """The "confirm what I understood" chat message.
+
+    With a model summary it restates the idea. When the model could not be
+    reached there is no summary, so it says so and quotes the user's own
+    messages instead of presenting them, glued together, as a research plan.
+    """
+    if not evaluation.get("degraded"):
+        return (
+            "I think I have enough to understand your idea.\n\n"
+            f"**Here's what I'll research:**\n{evaluation['summary']}\n\n"
+            "Does this accurately reflect what you want?"
+        )
+    messages: list[str] = []
+    for message in _user_idea_messages(conversation):
+        text = " ".join(message.split())
+        if text and text.casefold() not in {m.casefold() for m in messages}:
+            messages.append(text[:400])
+    quoted = "\n".join(f"- {m}" for m in messages[-8:]) or "- (nothing yet)"
+    return (
+        "The AI model is unavailable right now, so I couldn't summarise your idea.\n\n"
+        f"**Research will start from what you wrote:**\n{quoted}\n\n"
+        "Confirm to continue with this, or choose Edit to describe the idea again."
+    )
+
+
 def _understanding_limits(conversation: str) -> tuple[int, bool]:
     """Return a conservative score ceiling and whether READY is possible."""
     messages = _user_idea_messages(conversation)

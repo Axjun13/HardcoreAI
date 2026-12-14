@@ -68,6 +68,16 @@ class LexicalIndex:
         with closing(self._connect()) as conn:
             return int(conn.execute("SELECT count(*) FROM chunks").fetchone()[0])
 
+    def counts_by_filename(self) -> dict[str, int]:
+        """Indexed chunks per file: how the document list knows a file is ready."""
+        if not self.path.exists():
+            return {}
+        with closing(self._connect()) as conn:
+            return {
+                str(name): int(n)
+                for name, n in conn.execute("SELECT filename, count(*) FROM chunks GROUP BY filename")
+            }
+
     def add(self, rows: Iterable[tuple[str, str, str]]) -> None:
         """Add ``(node_id, filename, text)`` rows."""
         with closing(self._connect()) as conn, conn:

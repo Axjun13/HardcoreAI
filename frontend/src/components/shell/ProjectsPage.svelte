@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrandLogo from "./BrandLogo.svelte";
   // Shown right after sign-in: create, import, open, rename and delete
   // projects. Opening a project enters the chat workspace.
   import { workspaceStore, actions } from "../../store";
@@ -76,7 +77,7 @@
 
 <div class="hc-projects">
   <header class="hc-projects-top">
-    <div class="hc-projects-brand"><span class="hc-logo" style="margin:0;cursor:default">&gt;_</span><span>HardcoreAI</span></div>
+    <div class="hc-projects-brand"><BrandLogo variant="horizontal" size={26} /></div>
     <AccountMenu {userName} {userEmail} {isLightTheme} placement="down-left" {onToggleTheme} {onGettingStarted} {onAdmin} {onSwitchUser} {onSignOut} />
   </header>
 

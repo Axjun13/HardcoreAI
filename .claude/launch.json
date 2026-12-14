@@ -2,6 +2,7 @@
   "version": "0.0.1",
   "configurations": [
     { "name": "e2e-backend", "runtimeExecutable": "node", "runtimeArgs": ["scripts/e2e.mjs", "backend"], "port": 62118 },
+    { "name": "e2e-backend-no-ai", "runtimeExecutable": "node", "runtimeArgs": ["scripts/e2e.mjs", "backend", "--no-ai"], "port": 62118 },
     { "name": "e2e-frontend", "runtimeExecutable": "node", "runtimeArgs": ["scripts/e2e.mjs", "frontend"], "port": 32116 }
   ]
 }

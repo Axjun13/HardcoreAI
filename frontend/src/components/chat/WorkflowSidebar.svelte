@@ -143,9 +143,11 @@
     </div>
   {/if}
   {#if promptEfficiency}
+    {@const usedUp = promptEfficiency.used_prompts >= promptEfficiency.allowance}
     <div class="hc-side-block">
-      <div class="hc-metric"><span>Free research prompts</span><b>{promptEfficiency.used_prompts} / {promptEfficiency.allowance}</b></div>
+      <div class="hc-metric"><span>Free research prompts</span><b>{Math.min(promptEfficiency.used_prompts, promptEfficiency.allowance)} / {promptEfficiency.allowance}</b></div>
       <div class="hc-progress" style="margin:6px 0 0"><span style="width:{Math.min(100, promptEfficiency.percent)}%"></span></div>
+      {#if usedUp}<div class="hc-muted" style="font-size:11.5px;margin-top:6px">All free research prompts are used.</div>{/if}
     </div>
   {/if}
 {/snippet}

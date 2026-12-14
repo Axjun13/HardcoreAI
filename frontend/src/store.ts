@@ -204,12 +204,29 @@ export interface RagPacks {
   available: RagPack[];
 }
 
+/** "Ready in Database" = indexed and searchable by the AI. */
+export type RagDocStatus = "Uploading..." | "Indexing..." | "Ready in Database" | "Failed" | "No text";
+
+/** Still on its way into the index (upload or background indexing). */
+export const ragDocPending = (d: { status: RagDocStatus }) => d.status === "Uploading..." || d.status === "Indexing...";
+
+const RAG_STATUS: Record<string, RagDocStatus> = {
+  ready: "Ready in Database",
+  indexing: "Indexing...",
+  failed: "Failed",
+  no_text: "No text",
+};
+
+let ragPollTimer: ReturnType<typeof setTimeout> | null = null;
+
 export interface RagDocument {
   id: string;
   name: string;
   size: string;
   chunks: number;
-  status: "Uploading..." | "Chunking..." | "Embedding..." | "Ready in Database";
+  status: RagDocStatus;
+  /** Why indexing failed, or why the file has nothing searchable. */
+  error?: string;
   tokens: number;
   /** "pdf" for uploaded files, "web" for URL-scraped pages */
   source?: "pdf" | "web";
@@ -1627,8 +1644,10 @@ export const actions = {
           id: `${scope}:${name}`,
           name: name,
           size: sizeKb,
-          chunks: 0,
-          status: "Ready in Database",
+          chunks: typeof doc === "string" ? 0 : Number(doc.chunks || 0),
+          // Older backends send no status: a listed file was indexed there.
+          status: typeof doc === "string" || !doc.status ? "Ready in Database" : (RAG_STATUS[doc.status] ?? "Ready in Database"),
+          error: typeof doc === "string" ? undefined : doc.error || undefined,
           tokens: 0,
           source: (doc.source as "pdf" | "web") ?? "pdf",
           url: doc.url ?? "",
@@ -1644,6 +1663,12 @@ export const actions = {
       }));
     } catch (e) {
       console.error("Failed to fetch RAG docs", e);
+    }
+    // Keep the list current while a file is still being indexed.
+    if (ragPollTimer) clearTimeout(ragPollTimer);
+    ragPollTimer = null;
+    if (get(workspaceStore).ragDocuments.some(d => d.status === "Indexing...")) {
+      ragPollTimer = setTimeout(() => { ragPollTimer = null; void actions.fetchRagDocuments(); }, 2000);
     }
     await actions.fetchRagPacks();
   },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -27,14 +28,44 @@ from services.projects import get_project_or_404
 router = APIRouter()
 
 
+# Upload ingest state per (user, project, file): "indexing" while the
+# background task runs, or the failure reason. Files absent here are either
+# indexed (they have chunks) or have no searchable text.
+_INGEST_STATE: dict[tuple[str, str, str], str] = {}
+_INGEST_LOCK = threading.Lock()
+INDEXING = "indexing"
+
+
+def _set_ingest_state(user_id: str, project_id: str, names: list[str], state: str | None) -> None:
+    with _INGEST_LOCK:
+        for name in names:
+            key = (str(user_id), str(project_id), name)
+            if state is None:
+                _INGEST_STATE.pop(key, None)
+            else:
+                _INGEST_STATE[key] = state
+
+
+def _ingest_state(user_id: str, project_id: str, name: str) -> str | None:
+    with _INGEST_LOCK:
+        return _INGEST_STATE.get((str(user_id), str(project_id), name))
+
+
 def _ingest_in_background(user_id: str, project_id: str, temp_dir: str):
-    svc = RAGService(user_id=user_id, project_id=project_id)
-    # Stage and ingest
-    staged = svc.stage_documents(Path(temp_dir).iterdir())
-    if staged:
-        svc.ingest()
-    # Cleanup temp dir after
-    shutil.rmtree(temp_dir, ignore_errors=True)
+    names = [f.name for f in Path(temp_dir).iterdir() if f.is_file()]
+    try:
+        svc = RAGService(user_id=user_id, project_id=project_id)
+        staged = svc.stage_documents(Path(temp_dir).iterdir())
+        result = svc.ingest() if staged else {"returncode": 0}
+        if result.get("returncode", 0) != 0:
+            reason = str(result.get("stderr") or "indexing failed").strip().splitlines()[-1][:200]
+            _set_ingest_state(user_id, project_id, names, f"failed: {reason}")
+        else:
+            _set_ingest_state(user_id, project_id, names, None)
+    except Exception as exc:  # keep the reason for the document list
+        _set_ingest_state(user_id, project_id, names, f"failed: {str(exc)[:200] or type(exc).__name__}")
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @router.post("/api/projects/{project_id}/rag/upload")
@@ -60,6 +91,7 @@ async def upload_documents(
             with open(file_path, "wb") as f:
                 shutil.copyfileobj(doc.file, f)
 
+    _set_ingest_state(user_id, project_id, [f.name for f in tmp_path.iterdir()], INDEXING)
     background_tasks.add_task(_ingest_in_background, user_id, project_id, tmpdir)
     return {"message": "Files uploaded successfully and are being ingested."}
 
@@ -78,6 +110,7 @@ def _document_entries(svc: RAGService, scope: str) -> list[dict]:
     from rag.service import WEB_PREFIX, trust_tier_for_url
 
     web_pdfs = svc.web_sources()
+    chunk_counts = svc.chunk_counts()
     documents = []
     for f in sorted(svc.config.data_dir.iterdir()):
         if not f.is_file():
@@ -100,8 +133,22 @@ def _document_entries(svc: RAGService, scope: str) -> list[dict]:
             "url": source_url,
             "scope": scope,
             "trust_tier": trust_tier_for_url(source_url) if is_web else "user_upload",
+            **_document_status(svc, f.name, chunk_counts.get(f.name, 0)),
         })
     return documents
+
+
+def _document_status(svc: RAGService, name: str, chunks: int) -> dict:
+    """``status``: indexing, ready, failed (with ``error``) or no_text."""
+    state = _ingest_state(svc.user_id or "", svc.project_id or "", name) if svc.project_id else None
+    if state == INDEXING:
+        return {"chunks": chunks, "status": "indexing"}
+    if state and state.startswith("failed: "):
+        return {"chunks": chunks, "status": "failed", "error": state[len("failed: "):]}
+    if chunks > 0:
+        return {"chunks": chunks, "status": "ready"}
+    return {"chunks": 0, "status": "no_text",
+            "error": "No searchable text was found in this file (a scanned PDF needs OCR first)."}
 
 
 def _board_family(board_id: str | None) -> str:

@@ -38,6 +38,7 @@ from services.hardware import workspace_dir
 from services.research import (
     condense_research_with_deepseek,
     evaluate_idea_understanding,
+    idea_confirmation_message,
     load_research_state,
     new_research_context,
     normalize_research_state,
@@ -744,12 +745,13 @@ async def ideate_stream(
             return
 
         if stage == "ideation":
+            conversation = "\n".join(
+                f"{str(item.get('role', 'user')).upper()}: {str(item.get('content', '')).strip()}"
+                for item in prior_messages + [{"role": "user", "content": payload.idea}]
+                if str(item.get("content", "")).strip()
+            )
             evaluation = await evaluate_idea_understanding(
-                conversation="\n".join(
-                    f"{str(item.get('role', 'user')).upper()}: {str(item.get('content', '')).strip()}"
-                    for item in prior_messages + [{"role": "user", "content": payload.idea}]
-                    if str(item.get("content", "")).strip()
-                ),
+                conversation=conversation,
                 provider=payload.provider,
                 clarification_rounds=int(context.get("clarification_rounds") or 0),
             )
@@ -763,11 +765,7 @@ async def ideate_stream(
                     "message": f"Couldn't assess your idea with the model ({reason}). The understanding score is an estimate.",
                 })
             if evaluation["status"] == "READY":
-                summary = (
-                    "I think I have enough to understand your idea.\n\n"
-                    f"**Here's what I'll research:**\n{evaluation['summary']}\n\n"
-                    "Does this accurately reflect what you want?"
-                )
+                summary = idea_confirmation_message(evaluation, conversation)
                 state.setdefault("ideas", []).append(payload.idea)
                 state["summary"] = summary
                 state["stage"] = "idea_confirmation"

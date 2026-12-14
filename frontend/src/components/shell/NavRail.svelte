@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrandLogo from "./BrandLogo.svelte";
   import { FolderClosed, MessageSquare, Library } from "lucide-svelte";
   import AccountMenu from "./AccountMenu.svelte";
   import type { RailView } from "../../lib/views";
@@ -24,7 +25,7 @@
 </script>
 
 <nav class="hc-rail" aria-label="Primary">
-  <button type="button" class="hc-logo" title="HardcoreAI — chat" onclick={() => onSelect("workspace")}>&gt;_</button>
+  <button type="button" class="hc-logo" title="HardcoreAI — chat" onclick={() => onSelect("workspace")}><BrandLogo size={26} /></button>
   <button type="button" class="hc-rail-btn" aria-label="All projects" onclick={onProjects}>
     <FolderClosed size={17} /><span class="hc-tip">All projects</span>
   </button>

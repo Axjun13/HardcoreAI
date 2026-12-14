@@ -37,8 +37,15 @@ from api.routers import (
     admin,
     profile,
     serial,
+    llm_gateway,
 )
 from db.migrations import lifespan
+
+import mimetypes
+
+# Windows may not know these; the app window reads its icon from the manifest.
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("image/x-icon", ".ico")
 
 BACKEND_DIR = Path(__file__).resolve().parent
 FRONTEND_DIST_DIR = BACKEND_DIR.parent / "frontend" / "dist"
@@ -91,6 +98,7 @@ app.include_router(boards.router)
 app.include_router(admin.router)
 app.include_router(profile.router)
 app.include_router(serial.router)
+app.include_router(llm_gateway.router)
 if FRONTEND_ASSETS_DIR.exists():
     app.mount(
         "/assets",

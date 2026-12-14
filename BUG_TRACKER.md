@@ -44,12 +44,19 @@ no other bugs exist.
 | BUG-034 | Debug | Breakpoints set from the editor (`/src/main.cpp`) never hit, yet reported success | Path resolved in the project; GDB errors → HTTP 400 | `tests/test_debug_session.py`, UI |
 | BUG-035 | Debug | Boards without on-chip debug (Uno, Nano, Mega…) could not debug at all | Debug runs them in the built-in AVR simulator | `tests/test_debug_session.py`; UI: start, breakpoint hit, step, stop, no processes left |
 | BUG-036 | Debug UI | Halt location shown as a full Windows path; a halt in the Arduino core's `main.cpp` opened the user's `main.cpp` | File matched by project-relative path | UI |
+| BUG-037 | AI | Every AI request in the installed app failed: the private Vercel proxy's provider refused it ("The LLM provider rejected the request") | The desktop app now uses this repo's own AI gateway on Render (`/api/llm`, `/api/search`); needs the Render deploy | `tests/test_llm_gateway.py` (stubbed provider); live check pending deploy |
+| BUG-038 | AI | A refused request was retried 6 times (~25 s) before the error showed | Gateway refusals (bad key, unknown model, quota) are final; only outages retry | `tests/test_llm_gateway.py` |
+| BUG-039 | Documents | Uploaded files showed "Processing..." forever next to "Ready"; the list never knew the indexing state | Backend reports indexing / ready (with chunk count) / failed (with reason) / no text; the list refreshes while indexing | `tests/test_rag_document_status.py`; UI: upload → Ready, 3 chunks |
+| BUG-040 | Research | When the model was unavailable, "Here's what I'll research" showed the user's messages glued together as a plan | Says the model is unavailable and lists the user's messages separately | `tests/test_idea_confirmation_message.py` |
+| BUG-041 | Research | "Free research prompts 9 / 8" | Shows at most 8 / 8 and "All free research prompts are used" (research continues, by design) | UI |
+| BUG-042 | Packaging | Uninstall left the app window (Edge, own profile) open; it locked the data folder so `/PURGE` left it behind | The uninstaller finds and closes the window's processes, then retries the delete | install test: 15 window processes → 0, all data removed |
+| BUG-043 | UI | No app icon: the page linked a missing `/favicon.svg` (window and taskbar showed a globe) | Company logo as favicon, web manifest, .exe icon, installer header, in-app marks | UI; installed app serves the icons; exe icon checked |
 
 ## Open (known, not fixed)
 
 | ID | Area | Issue | Notes |
 |---|---|---|---|
-| OPEN-01 | Sign-in | The installed app signs in at `http://127.0.0.1:62180/`; that redirect URL must be allowed in Supabase | **Not verified** — needs the Supabase project owner and a real sign-in |
+| OPEN-01 | Sign-in | The installed app signs in at `http://127.0.0.1:62180/`; that redirect URL must be allowed in Supabase | **Resolved 2026-12-14:** the owner signed in to the installed app and used it |
 | OPEN-02 | Product | Free-tier limits live in the local database, which the user can edit | Product decision |
 | OPEN-03 | Packaging | Installer and exes are not code-signed: Windows SmartScreen warns "unknown publisher" | Needs a code-signing certificate |
 | OPEN-04 | Debug | In the AVR simulator, Continue stops after 2 simulated seconds, which takes several real seconds | Documented in the debug log message |

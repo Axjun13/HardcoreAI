@@ -34,9 +34,12 @@ LLAMACPP_URL = os.environ.get("LLAMACPP_URL", "http://127.0.0.1:62021").rstrip("
 LLAMACPP_MODEL = os.environ.get("LLAMACPP_MODEL", "prism-bonsai-8b-1bit")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:7b")
-CLOUD_PROXY_URL = os.environ.get(
-    "HARDCOREAI_PROXY_URL",
-    "https://hardcoreai-proxy-server.vercel.app",
+# The HardcoreAI AI gateway: this same backend deployed on Render, serving
+# /api/llm and /api/search (api/routers/llm_gateway.py) with the provider key
+# kept on the server.
+DEFAULT_CLOUD_URL = "https://hardcoreai.onrender.com"
+CLOUD_PROXY_URL = (
+    os.environ.get("HARDCOREAI_PROXY_URL", "").strip() or DEFAULT_CLOUD_URL
 ).rstrip("/")
 
 TEMPERATURE = 0.1
@@ -47,6 +50,7 @@ MAX_TOKENS = 4096
 HTTP_TIMEOUT = float(os.environ.get("LLM_HTTP_TIMEOUT_SECONDS", "300"))
 CLOUD_MAX_ATTEMPTS = max(1, int(os.environ.get("CLOUD_MAX_ATTEMPTS", "3")))
 CLOUD_RETRY_STATUSES = {500, 502, 503, 504}
+GATEWAY_FINAL_CODES = {"configuration_error", "provider_rejected", "provider_failed", "quota_exhausted"}
 CLOUD_PROVIDER_ALIASES = {"cloud", "openrouter", "gemini", "deepseek", "sarvam"}
 
 # Direct Gemini for locally hosted development (see module docstring).
@@ -392,9 +396,11 @@ async def _gateway_response_error(response: httpx.Response) -> LLMError:
     def gateway_error(text: str) -> LLMError:
         error = LLMError(text)
         error.gateway_code = error_code
+        # A refusal (bad server key, unknown model, used-up quota) will not
+        # change on retry; only outages and overload are worth another try.
         error.retryable = (
             response.status_code in CLOUD_RETRY_STATUSES
-            and error_code != "configuration_error"
+            and error_code not in GATEWAY_FINAL_CODES
         )
         return error
 
@@ -658,6 +664,7 @@ async def _gemini_error(response: httpx.Response) -> LLMError:
     error = LLMError(f"{text}{': ' + message if message else ''}.")
     error.retryable = status in CLOUD_RETRY_STATUSES or (status == 429 and not quota_exhausted)
     error.quota_exhausted = quota_exhausted
+    error.status_code = status
     return error
 
 

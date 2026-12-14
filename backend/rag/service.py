@@ -902,6 +902,13 @@ class RAGService:
     def _lexical(self) -> LexicalIndex:
         return LexicalIndex(self._chroma_dir.parent / LEXICAL_FILE)
 
+    def chunk_counts(self) -> dict[str, int]:
+        """Indexed chunks per document file name (0 / missing = not searchable)."""
+        try:
+            return self._lexical().counts_by_filename()
+        except Exception:
+            return {}
+
     @staticmethod
     def _sync_lexical(collection, lexical: LexicalIndex) -> None:
         """Rebuild the keyword index from Chroma when the two disagree."""
