@@ -1,20 +1,24 @@
 <script lang="ts">
   // GDB session view (existing debug actions/state).
   import { workspaceStore, actions } from "../../store";
-  import { Play, CornerRightDown, CornerDownRight, CornerRightUp, Square, Bug, X } from "lucide-svelte";
+  import { Play, Pause, CornerRightDown, CornerDownRight, CornerRightUp, Square, Bug, X } from "lucide-svelte";
 
   $: s = $workspaceStore;
 </script>
 
 <div class="hc-debug">
   <div class="row" style="font-family:var(--hc-font);font-size:12px;margin-top:4px">
-    <span>{s.isDebugging ? (s.debugHalted ? `Halted · ${s.debugCurrentFile?.split("/").pop() ?? "?"}:${s.debugCurrentLine ?? "?"}` : "Running") : "Not debugging"}</span>
+    <span>{s.isDebugging ? (s.debugHalted ? `Halted · ${s.debugCurrentFile?.split(/[\\/]/).pop() ?? "?"}:${s.debugCurrentLine ?? "?"}` : "Running") : "Not debugging"}</span>
   </div>
   <div class="tools">
     {#if !s.isDebugging}
       <button type="button" class="hc-btn xs" disabled={s.isCompiling || s.isFlashing} onclick={() => actions.startDebugging()}><Bug size={12} /> Start debugging</button>
     {:else}
-      <button type="button" class="hc-icon-btn" title="Continue" disabled={!s.debugHalted} onclick={actions.continueExecution}><Play size={13} /></button>
+      {#if s.debugHalted}
+        <button type="button" class="hc-icon-btn" title="Continue" onclick={actions.continueExecution}><Play size={13} /></button>
+      {:else}
+        <button type="button" class="hc-icon-btn" title="Pause" onclick={actions.pauseExecution}><Pause size={13} /></button>
+      {/if}
       <button type="button" class="hc-icon-btn" title="Step over" disabled={!s.debugHalted} onclick={actions.stepOver}><CornerRightDown size={13} /></button>
       <button type="button" class="hc-icon-btn" title="Step into" disabled={!s.debugHalted} onclick={actions.stepInto}><CornerDownRight size={13} /></button>
       <button type="button" class="hc-icon-btn" title="Step out" disabled={!s.debugHalted} onclick={actions.stepOut}><CornerRightUp size={13} /></button>

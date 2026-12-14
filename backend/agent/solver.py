@@ -10,6 +10,7 @@ conversational board-aware copilot that:
 from __future__ import annotations
 
 import copy
+import re
 from functools import partial
 
 import llm
@@ -159,7 +160,7 @@ ANTI-HALLUCINATION — MODIFY mode:
 After list_files and view_file, you MUST actually call write_file() to make
 any change. Never claim a file has been updated without calling write_file().
 Never say "implementation is complete" without having called write_file().
-Never call build() unless you actually wrote at least one file this session.
+Call build() only after you actually wrote at least one file this session.
 
 WRONG (what you must never do):
   CALL list_files()
@@ -370,17 +371,53 @@ There are TWO different tools — do not confuse them:
     → Compare the output with what the code should print; if it is empty or
       garbled, check the baud rate and the UART/Serial setup first
 
-build() pauses for approval unless session auto-approve is enabled. flash()
-always pauses for a separate explicit approval, even when auto-approve is on.
-Do NOT pass confirmed=true and do NOT also call ask_user to confirm — the tools
-handle their own permission prompts.
+build() compiles in a private copy of the project and needs no approval.
+After a successful build it also runs static analysis, configuration checks
+(pins, clocks, peripheral instances) and a register-name check: fix any
+errors they report, then build() again. flash() always pauses for an explicit
+approval, even when auto-approve is on. Do NOT pass confirmed=true and do NOT
+also call ask_user to confirm — the tools handle their own permission prompts.
 
-
-IMPORTANT: Never call build() or flash() on your own.
-Only call build() when the user explicitly says "build", "compile", "make".
+After writing or changing source files, call build() to check them. If you do
+not, the system builds them when your turn ends.
 Only call flash() when the user explicitly says "flash", "upload", "program".
 
-After writing files, just stop. Do NOT automatically build or flash.
+lookup_register(query)
+  → Base addresses, register offsets, reset values and bit fields for this
+    project's MCU, from its SVD file. Use it instead of recalling addresses.
+
+project_map() / find_symbol(name) / file_outline(path)
+  → Where the project's functions, types, macros and globals are defined and
+    used. Use them to find code before reading or editing whole files.
+
+search_code(query)
+  → Finds the project's code by meaning ("where is the button debounced")
+    when you don't know a name.
+
+simulate(seconds, expect)
+  → Runs the built firmware in the Renode simulator (STM32F103 parts) and
+    returns its UART output. Use it after a successful build when the code
+    prints on a UART, with expect = the lines it should print. Simulation is
+    evidence the code starts and runs, not that it works on the real board.
+
+inspect_firmware(stop_at, read, seconds, target)
+  → Read-only debugger snapshot: backtrace, registers, locals, variables,
+    peripheral registers, memory; decodes HardFaults to the faulting line.
+    Runs in simulation by default; target="board" asks the user first.
+    Use it when the firmware hangs, faults, or prints the wrong values.
+
+read_serial(seconds, expect)
+  → After an approved flash: the board's real serial output, checked against
+    expect when given.
+
+remember(text, kind) / recall(query) / resolve_memory(id)
+  → Project memory that lasts across sessions. remember() a decision the user
+    made, a known issue, a hardware fact or a user preference, once, in one
+    short sentence. resolve_memory() an issue once it is fixed.
+
+NEVER say firmware is tested, verified or working on hardware. The system
+reports what was actually checked (compiled, analysed, observed on serial);
+only the user can confirm it works on the board.
 
 ══════════════════════════════════════════════════════════════
 RULE 5 — ANSWERING QUESTIONS  [QUESTION]
@@ -725,6 +762,22 @@ async def run_agent_phase(
         or research_state.get("summary")
         or "No research decision has been condensed yet."
     )
+    from agent.context import build_engineering_context
+
+    engineering = build_engineering_context(
+        project_id=project_id,
+        project_name=project_name,
+        device=device,
+        research_state=research_state,
+        provider=provider,
+        local_model=bool(llm.PROVIDERS.get(provider, {}).get("local")),
+        user_id=user_id,
+        build_output=build_output,
+    )
+    toolbox.context = engineering
+    toolbox.device = device
+    toolbox.research_state = research_state
+    toolbox.ledger.run_id = str(agent_run_id or "")
     pin_note = await _stage_pin_header(toolbox, device, research_state, on_event)
     if pin_note:
         research_handoff = f"{research_handoff}\n\n{pin_note}"
@@ -733,6 +786,37 @@ async def run_agent_phase(
         workbench=workbench,
         selected_component_ids=selected_component_ids(research_state),
     ))
+
+    # -- Phase 2: route the request, then run its workflow ---------------------
+    from agent.router import route as route_request
+
+    complete_text = partial(
+        llm.complete,
+        provider,
+        mode="agent",
+        project_id=project_id,
+        agent_run_id=agent_run_id,
+        access_token=access_token,
+    )
+    decision = await route_request(problem, history=messages, build_output=build_output, complete_fn=complete_text)
+    if on_event is not None:
+        try:
+            await on_event({"type": "route", **decision.to_dict()})
+        except Exception:  # noqa: BLE001
+            pass
+
+    if decision.intent == "question":
+        from agent.workflows.question import run_question_workflow
+
+        answered = await run_question_workflow(
+            problem=problem, ctx=engineering, complete_fn=complete_text, messages=messages, on_event=on_event,
+        )
+        if answered is not None:
+            answered.route = decision.to_dict()
+            answered.context_manifest = context_manifest
+            return answered, merge_agent_file_changes(original_files, safe_files, toolbox.files)
+
+    workflow_notes = _workflow_notes(decision, engineering, toolbox, problem)
 
     if messages:
         # Subsequent turn: the prior history has all the context.
@@ -749,6 +833,8 @@ async def run_agent_phase(
             f'write_file("{entry_path}") for application logic. '
             "Do NOT ask any more questions. Do NOT re-confirm anything. Just generate the code."
         )
+        if workflow_notes:
+            user_prompt = f"{workflow_notes}\n\n{user_prompt}"
     else:
         # First turn: send the full structured context so the agent has everything it needs.
         user_prompt = _AGENT_USER.format(
@@ -762,6 +848,8 @@ async def run_agent_phase(
             build_output_status=build_output_status,
             problem=problem or "(no request provided)",
         )
+        if workflow_notes:
+            user_prompt = f"{workflow_notes}\n\n{user_prompt}"
 
     trace = await run_phase(
         phase="coding",
@@ -784,7 +872,114 @@ async def run_agent_phase(
         context_window=llm.context_window_for_provider(provider),
     )
     trace.context_manifest = context_manifest
+    trace.route = decision.to_dict()
+    await finish_verification(trace, toolbox, on_event)
     return trace, merge_agent_file_changes(original_files, safe_files, toolbox.files)
+
+
+def _workflow_notes(decision, ctx, toolbox, problem: str) -> str:
+    """Facts gathered in code before the agent loop, by intent.
+
+    build_fix: the parsed build failure, so the model starts from the errors.
+    firmware:  reference excerpts for the peripherals the request names,
+               filtered to the project's MCU family.
+    """
+    notes = []
+    if decision.intent == "build_fix" and (toolbox.build_output or "").strip():
+        report = toolbox.read_build_output()
+        notes.append("BUILD FAILURE (parsed from the attached build log):\n" + report[:3500])
+    if decision.intent == "firmware" and decision.peripherals and ctx.has_documents:
+        try:
+            from rag import RAGService
+
+            svc = RAGService(user_id=ctx.user_id, project_id=ctx.project_id)
+            query = f"{' '.join(decision.peripherals)} configuration {ctx.mcu} {problem[:200]}"
+            result = svc.query(query, chip_family=ctx.family, k=2, max_tokens=900)
+            context = str(result.get("context") or "").strip() if result.get("returncode") == 0 else ""
+            if context:
+                notes.append(
+                    "REFERENCE EXCERPTS for " + ", ".join(decision.peripherals)
+                    + " (from this project's documents; cite the file and page if you rely on them):\n" + context
+                )
+        except Exception:  # noqa: BLE001 — excerpts are a help, never a blocker
+            pass
+    if decision.intent != "continue" and ctx.project_id:
+        from agent.memory import prompt_block
+
+        block = prompt_block(ctx.project_id)
+        if block:
+            notes.append(block)
+    if decision.intent in {"firmware", "build_fix"} and ctx.has_board:
+        notes.append("ENGINEERING CONTEXT:\n" + ctx.summary())
+    return "\n\n".join(notes)
+
+
+_ASKS_FOR_SIMULATION = re.compile(r"\b(simulat\w*|renode|emulat\w*)\b", re.I)
+
+
+async def finish_verification(trace, toolbox, on_event=None) -> dict | None:
+    """Compile what the run changed (if no build saw it), then save, stream and
+    enforce the verification report.
+
+    Skipped when the run changed no source files. A run that stopped to ask
+    the user something is not compiled yet: its code is unfinished.
+    """
+    import asyncio
+
+    from agent.verification import guard_final_text, save_report
+
+    async def emit(event: dict) -> None:
+        if on_event is not None:
+            try:
+                await on_event(event)
+            except Exception:  # noqa: BLE001 — streaming must not break the run
+                pass
+
+    changed = toolbox.changed_source_paths()
+    if not changed:
+        return None
+    ledger = toolbox.ledger
+    ledger.set_files(changed)
+    finished = getattr(trace, "status", "completed") == "completed"
+    if finished and toolbox.project_id and toolbox.needs_build():
+        await emit({"type": "note", "message": "Compiling the changed code in the build sandbox to check it..."})
+        try:
+            report = await asyncio.to_thread(toolbox._run_build_and_checks)
+        except Exception as exc:  # noqa: BLE001 — record, never crash the run
+            ledger.record("compiled", "skipped", f"Automatic build could not run: {exc}")
+        else:
+            await emit({"type": "result", "step": -1, "name": "build", "result": report})
+    sim_note = ""
+    if (finished and toolbox.project_id and _ASKS_FOR_SIMULATION.search(toolbox.problem or "")
+            and ledger.status("simulated") == "not_run"
+            and ledger.status("compiled") in {"passed", "warnings"}):
+        # The user asked for a simulation and the agent finished without one:
+        # run it now, so the result shown is a real one, not the model's guess.
+        await emit({"type": "note", "message": "The request asked for a simulation that the agent did not run; running it now..."})
+        try:
+            sim_report = await asyncio.to_thread(toolbox.simulate, 2.0, "")
+        except Exception as exc:  # noqa: BLE001 — record, never crash the run
+            ledger.record("simulated", "skipped", f"Automatic simulation could not run: {exc}")
+        else:
+            await emit({"type": "result", "step": -1, "name": "simulate", "result": sim_report})
+            if ledger.status("simulated") != "not_run":
+                sim_note = "**Automatic simulation (the agent did not run one):**\n" + "\n".join(
+                    sim_report.strip().splitlines()[:12])
+    if not finished and ledger.status("compiled") == "not_run":
+        ledger.record("compiled", "not_run", "Not compiled yet: the run is waiting for your answer.")
+    data = ledger.to_dict()
+    if ledger.run_id and toolbox.project_id:
+        try:
+            data = save_report(ledger)
+        except (OSError, ValueError):
+            pass
+    trace.verification = data
+    if trace.final:
+        if sim_note:
+            trace.final = trace.final.rstrip() + "\n\n" + sim_note
+        trace.final = guard_final_text(trace.final, ledger)
+    await emit({"type": "verification", "report": data})
+    return data
 
 
 # ---------------------------------------------------------------------------

@@ -192,6 +192,8 @@ class AgentRunResult(BaseModel):
 class RagQueryRequest(BaseModel):
     query: str
     k: int | None = None
+    # None = use the project's saved setting.
+    include_library: bool | None = None
 
 
 # ---------------------------------------------------------------------------

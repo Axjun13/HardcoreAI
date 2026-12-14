@@ -1,0 +1,53 @@
+2026-12-12 20:49:52,938 - INFO - HTTP Request: GET https://huggingface.co/api/models/qdrant/bge-base-en-v1.5-onnx-q "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:53,165 - INFO - HTTP Request: GET https://huggingface.co/api/models/Qdrant/bge-base-en-v1.5-onnx-Q "HTTP/1.1 200 OK"
+2026-12-12 20:49:53,386 - INFO - HTTP Request: GET https://huggingface.co/api/models/qdrant/bge-base-en-v1.5-onnx-q/tree/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0?recursive=false&expand=false "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:53,611 - INFO - HTTP Request: GET https://huggingface.co/api/models/Qdrant/bge-base-en-v1.5-onnx-Q/tree/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0?recursive=false&expand=false "HTTP/1.1 200 OK"
+2026-12-12 20:49:53,835 - INFO - HTTP Request: GET https://huggingface.co/api/models/qdrant/bge-base-en-v1.5-onnx-q/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,061 - INFO - HTTP Request: GET https://huggingface.co/api/models/Qdrant/bge-base-en-v1.5-onnx-Q/revision/main "HTTP/1.1 200 OK"
+Gold set OK: 36 questions match their expected pages.
+Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]2026-12-12 20:49:54,292 - INFO - HTTP Request: HEAD https://huggingface.co/qdrant/bge-base-en-v1.5-onnx-q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,331 - INFO - HTTP Request: HEAD https://huggingface.co/qdrant/bge-base-en-v1.5-onnx-q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,331 - INFO - HTTP Request: HEAD https://huggingface.co/qdrant/bge-base-en-v1.5-onnx-q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/special_tokens_map.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,332 - INFO - HTTP Request: HEAD https://huggingface.co/qdrant/bge-base-en-v1.5-onnx-q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,342 - INFO - HTTP Request: HEAD https://huggingface.co/qdrant/bge-base-en-v1.5-onnx-q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/model_optimized.onnx "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,522 - INFO - HTTP Request: HEAD https://huggingface.co/Qdrant/bge-base-en-v1.5-onnx-Q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/config.json "HTTP/1.1 307 Temporary Redirect"
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-12 20:49:54,524 - WARNING - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-12 20:49:54,538 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/config.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,553 - INFO - HTTP Request: HEAD https://huggingface.co/Qdrant/bge-base-en-v1.5-onnx-Q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,554 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/config.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,556 - INFO - HTTP Request: HEAD https://huggingface.co/Qdrant/bge-base-en-v1.5-onnx-Q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/special_tokens_map.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:49:54,556 - INFO - HTTP Request: HEAD https://huggingface.co/Qdrant/bge-base-en-v1.5-onnx-Q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer.json "HTTP/1.1 307 Temporary Redirect"
+E:\PROGRAMMES\hardcoreai\backend\.venv\Lib\site-packages\huggingface_hub\file_download.py:138: UserWarning: `huggingface_hub` cache-system uses symlinks by default to efficiently store duplicated files but your machine does not support them in E:\PROGRAMMES\hardcoreai\tests\eval\.cache\models\models--qdrant--bge-base-en-v1.5-onnx-q. Caching files will still work but in a degraded version that might require more space on your disk. This warning can be disabled by setting the `HF_HUB_DISABLE_SYMLINKS_WARNING` environment variable. For more details, see https://huggingface.co/docs/huggingface_hub/how-to-cache#limitations.
+To support symlinks on Windows, you either need to activate Developer Mode or to run Python as an administrator. In order to activate developer mode, see this article: https://docs.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development
+  warnings.warn(message)
+2026-12-12 20:49:54,565 - INFO - HTTP Request: HEAD https://huggingface.co/Qdrant/bge-base-en-v1.5-onnx-Q/resolve/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/model_optimized.onnx "HTTP/1.1 302 Found"
+Fetching 5 files:  20%|██        | 1/5 [00:00<00:01,  2.06it/s]2026-12-12 20:49:54,567 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,568 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/special_tokens_map.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,570 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,585 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,588 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/special_tokens_map.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,601 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qdrant/bge-base-en-v1.5-onnx-Q/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0/tokenizer.json "HTTP/1.1 200 OK"
+2026-12-12 20:49:54,819 - INFO - HTTP Request: GET https://huggingface.co/api/models/Qdrant/bge-base-en-v1.5-onnx-Q/xet-read-token/199291fdd1aa89faf9c20b722dc72ad5e17aa0d0 "HTTP/1.1 200 OK"
+Fetching 5 files:  40%|████      | 2/5 [01:32<02:43, 54.44s/it]Fetching 5 files: 100%|██████████| 5/5 [01:32<00:00, 18.54s/it]
+{
+  "index": {
+    "chunks": 343,
+    "ingest_seconds": 500.9,
+    "size_mb": 10.63
+  }
+}
+
+== hybrid ==  latency {'p50': 212.3, 'p95': 247.4}  peak memory 1674.1 MB
+overall: {'questions': 36, 'recall@1': 0.583, 'recall@3': 0.833, 'recall@5': 0.889, 'recall@10': 1.0, 'mrr@10': 0.726}
+concept: {'questions': 21, 'recall@1': 0.524, 'recall@3': 0.714, 'recall@5': 0.81, 'recall@10': 1.0, 'mrr@10': 0.657}
+identifier: {'questions': 15, 'recall@1': 0.667, 'recall@3': 1.0, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.822}
+not found in top 10: none
+results: tests\eval\results\emb-bge-base-en-v1.5-hybrid-20261212-205753.json
+
+== vector ==  latency {'p50': 128.4, 'p95': 151.7}  peak memory 1674.1 MB
+overall: {'questions': 36, 'recall@1': 0.222, 'recall@3': 0.361, 'recall@5': 0.444, 'recall@10': 0.694, 'mrr@10': 0.337}
+concept: {'questions': 21, 'recall@1': 0.286, 'recall@3': 0.476, 'recall@5': 0.571, 'recall@10': 0.714, 'mrr@10': 0.421}
+identifier: {'questions': 15, 'recall@1': 0.133, 'recall@3': 0.2, 'recall@5': 0.267, 'recall@10': 0.667, 'mrr@10': 0.219}
+not found in top 10: ['f1-005', 'f1-014', 'f1-015', 'f1-017', 'f1-019', 'f1-021', 'f1-024', 'f1-026', 'f1-028', 'f1-029', 'f1-032']
+results: tests\eval\results\emb-bge-base-en-v1.5-vector-20261212-205753.json

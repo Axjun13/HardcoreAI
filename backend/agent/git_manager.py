@@ -35,7 +35,8 @@ class GitManager:
         else:
             # Fall back to internal workspace — used ONLY for sync_db_to_disk / commit.
             # The panel will show the "no-repo" state for these projects.
-            self.workspace_dir = Path("data/workspaces") / str(project_id)
+            from services.hardware import WORKSPACES_DIR
+            self.workspace_dir = WORKSPACES_DIR / str(project_id)
             self.using_real_path = False
 
     # ------------------------------------------------------------------ #
@@ -171,7 +172,7 @@ class GitManager:
 
         disk_files: set[str] = set()
         for root, dirs, filenames in os.walk(self.workspace_dir):
-            for ignored in [".git", ".hardcoreai", ".vscode", "__pycache__", "node_modules", ".venv", "venv", "env", "dist", "build", ".pytest_cache", ".svelte-kit", "data", "backend/data"]:
+            for ignored in [".git", ".pio", ".pioenvs", ".piolibdeps", ".hardcoreai", ".vscode", "__pycache__", "node_modules", ".venv", "venv", "env", "dist", "build", ".pytest_cache", ".svelte-kit", "data", "backend/data"]:
                 if ignored in dirs:
                     dirs.remove(ignored)
             for f in filenames:
@@ -184,7 +185,14 @@ class GitManager:
         # changes must reach the root file that PlatformIO actually builds.
         _DISK_OWNED = {"libraries.json"}
 
+        from core.safe_paths import UnsafePathError, resolve_inside
+
         for path, meta in files.items():
+            try:
+                resolve_inside(self.workspace_dir, path)
+            except UnsafePathError as exc:
+                print(f"[GitManager] skipped unsafe path: {exc}")
+                continue
             if Path(path).name in _DISK_OWNED:
                 # Track in disk_files so it isn't deleted, but never write
                 posix_path = Path(path).as_posix()
@@ -192,13 +200,22 @@ class GitManager:
                     disk_files.remove(posix_path)
                 continue
             content = meta.get("content", "")
-            file_path = self.workspace_dir / path
+            file_path = resolve_inside(self.workspace_dir, path)
             file_path.parent.mkdir(parents=True, exist_ok=True)
             if not file_path.exists() or file_path.read_text(encoding="utf-8") != content:
                 file_path.write_text(content, encoding="utf-8")
             posix_path = Path(path).as_posix()
             if posix_path in disk_files:
                 disk_files.remove(posix_path)
+
+        if self.using_real_path:
+            # The user's own folder: only remove files git tracks (ones the
+            # IDE wrote and the user then deleted or reverted). Files the user
+            # added outside the IDE and build output are never touched.
+            tracked = self._run_git(["ls-files", "-z"])
+            if tracked.returncode != 0:
+                return
+            disk_files &= {f for f in tracked.stdout.split("\0") if f}
 
         for path in disk_files:
             if path == "libraries.json":
@@ -219,7 +236,7 @@ class GitManager:
 
         disk_files = {}
         for root, dirs, filenames in os.walk(self.workspace_dir):
-            for ignored in [".git", ".hardcoreai", ".vscode", "__pycache__", "node_modules", ".venv", "venv", "env", "dist", "build", ".pytest_cache", ".svelte-kit", "data", "backend/data"]:
+            for ignored in [".git", ".pio", ".pioenvs", ".piolibdeps", ".hardcoreai", ".vscode", "__pycache__", "node_modules", ".venv", "venv", "env", "dist", "build", ".pytest_cache", ".svelte-kit", "data", "backend/data"]:
                 if ignored in dirs:
                     dirs.remove(ignored)
             for f in filenames:

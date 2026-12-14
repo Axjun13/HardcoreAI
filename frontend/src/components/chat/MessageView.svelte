@@ -164,6 +164,37 @@
         </div>
       {/if}
 
+      {#if msg.verification && msg.verification.files?.length}
+        {@const v = msg.verification}
+        {@const hw = v.checks.find((c) => c.level === "hardware_confirmed")}
+        {@const built = v.checks.find((c) => c.level === "compiled")}
+        <div class="hc-verify">
+          <div class="hc-eyebrow">Verification</div>
+          <p class="hc-verify-summary">{v.summary}</p>
+          <ul>
+            {#each v.checks.filter((c) => c.level !== "generated") as check}
+              <li class={check.status} title={check.detail}>
+                <span class="mark">{check.status === "passed" ? "✓" : check.status === "warnings" ? "!" : check.status === "failed" ? "✗" : "–"}</span>
+                <span class="name">{check.label}</span>
+                <span class="state">{check.status === "not_run" ? "not run" : check.status}</span>
+              </li>
+              {#if (check.status === "failed" || check.status === "warnings") && check.data?.issues?.length}
+                <li class="issues">
+                  {#each check.data.issues.slice(0, 4) as item}<div>{item.severity}: {item.message}</div>{/each}
+                </li>
+              {/if}
+            {/each}
+          </ul>
+          {#if hw && hw.status === "not_run" && built && (built.status === "passed" || built.status === "warnings") && !msg.streaming}
+            <div class="hc-actions">
+              <span class="hc-dim" style="font-size:11.5px">Flashed it? Tell us how it went:</span>
+              <button type="button" class="hc-btn primary xs" onclick={() => actions.confirmRunOnHardware(msg.id, true)}>Works on my board</button>
+              <button type="button" class="hc-btn ghost xs" onclick={() => actions.confirmRunOnHardware(msg.id, false)}>Doesn't work</button>
+            </div>
+          {/if}
+        </div>
+      {/if}
+
       {#if msg.streaming}
         <div class="hc-working" aria-live="polite"><i></i>{workingPhrase}…</div>
       {/if}

@@ -50,7 +50,7 @@
   $: hasProject = !!projectId;
 
   // ── Tab state (local) ─────────────────────────────────────────────────────
-  let tab: "discover" | "installed" | "updates" = "discover";
+  let tab: "discover" | "installed" = "discover";
 
   // ── Discover state ────────────────────────────────────────────────────────
   let availableLibraries: Library[] = [];
@@ -188,7 +188,7 @@
   }
 
   // ── Actions ───────────────────────────────────────────────────────────────
-  function setLibraryManagerTab(t: "discover" | "installed" | "updates") {
+  function setLibraryManagerTab(t: "discover" | "installed") {
     tab = t;
     if (t === "installed" || t === "discover") fetchInstalledLibraries();
   }
@@ -338,15 +338,6 @@
         {#if installedLibraries.length > 0}
           <span class="lib-badge">{installedLibraries.length}</span>
         {/if}
-      </div>
-      <!-- svelte-ignore a11y-click-events-have-key-events -->
-      <!-- svelte-ignore a11y-no-static-element-interactions -->
-      <div
-        class="lib-tab {tab === 'updates' ? 'active' : ''}"
-        onclick={() => setLibraryManagerTab("updates")}
-      >
-        <RefreshCw size={11} />
-        Updates
       </div>
     </div>
   </div>
@@ -723,20 +714,6 @@
       {/if}
     </div>
 
-    <!-- ── UPDATES TAB ── -->
-  {:else if tab === "updates"}
-    <div class="lib-list">
-      <div class="lib-empty-state" style="padding-top: 40px;">
-        <RefreshCw size={28} style="color: var(--text-muted); opacity: 0.3;" />
-        <span style="color: var(--text-muted);">Update checking</span>
-        <span
-          style="font-size: 0.68rem; color: var(--text-muted); opacity: 0.55; text-align: center; max-width: 160px; line-height: 1.5;"
-        >
-          Coming soon — automatically detect when installed libraries have newer
-          versions available.
-        </span>
-      </div>
-    </div>
   {/if}
 </div>
 

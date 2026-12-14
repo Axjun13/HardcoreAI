@@ -16,7 +16,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BACKEND_DIR / "data"
+from core.paths import DATA_DIR  # noqa: E402
 DEFAULT_SOURCE_DIR = BACKEND_DIR / "vendor" / "STM32_open_pin_data"
 METADATA_PATH = DATA_DIR / "stm32_mcu_metadata.json"
 SOURCE_URL = "https://github.com/STMicroelectronics/STM32_open_pin_data.git"

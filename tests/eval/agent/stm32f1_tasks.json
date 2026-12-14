@@ -1,0 +1,29 @@
+{
+  "about": "Phase 2 agent task suite: Blue Pill (STM32F103C8, stm32cube). Firmware tasks are scored on the agent's own end-of-run build and checks; question tasks on citations against the STM32F103x8 datasheet (tests/eval/corpus).",
+  "board": "bluepill_f103c8",
+  "framework_ini": "[env:bluepill_f103c8]\nplatform = ststm32\nboard = bluepill_f103c8\nframework = stm32cube\n",
+  "tasks": [
+    {"id": "blink_pc13", "kind": "firmware", "prompt": "Write firmware that blinks the on-board LED on PC13 at 2 Hz using the HAL.", "peripherals": ["GPIO"]},
+    {"id": "clock_72mhz", "kind": "firmware", "prompt": "Configure the system clock to 72 MHz from the 8 MHz HSE crystal with the HAL, then blink PC13 once per second.", "peripherals": ["RCC", "GPIO"]},
+    {"id": "uart_hello", "kind": "firmware", "prompt": "Send \"hello\" over USART1 (PA9 TX, PA10 RX) at 115200 baud once per second.", "peripherals": ["USART1"]},
+    {"id": "uart_echo_irq", "kind": "firmware", "prompt": "Echo every byte received on USART1 back to the sender using the receive interrupt, 115200 baud.", "peripherals": ["USART1", "NVIC"]},
+    {"id": "button_exti", "kind": "firmware", "prompt": "Toggle the LED on PC13 when a push button on PA0 (to GND, internal pull-up) is pressed, using an EXTI interrupt with simple debouncing.", "peripherals": ["GPIO", "EXTI"]},
+    {"id": "tim2_irq", "kind": "firmware", "prompt": "Use TIM2 update interrupts at 1 kHz to keep a millisecond counter and toggle PC13 every 500 ms from the main loop.", "peripherals": ["TIM2"]},
+    {"id": "pwm_led", "kind": "firmware", "prompt": "Fade an LED on PA8 up and down with TIM1 channel 1 PWM at 1 kHz.", "peripherals": ["TIM1"]},
+    {"id": "adc_pot", "kind": "firmware", "prompt": "Read a potentiometer on PA1 with ADC1 every 100 ms and print the millivolt value over USART1 at 115200 baud.", "peripherals": ["ADC1", "USART1"]},
+    {"id": "adc_dma", "kind": "firmware", "prompt": "Continuously sample PA0 and PA1 with ADC1 in scan mode using DMA into a two-element buffer, and print both values over USART1 every 500 ms.", "peripherals": ["ADC1", "DMA1", "USART1"]},
+    {"id": "i2c_scan", "kind": "firmware", "prompt": "Scan the I2C1 bus (PB6 SCL, PB7 SDA, 100 kHz) and print every responding 7-bit address over USART1.", "peripherals": ["I2C1", "USART1"]},
+    {"id": "spi_loopback", "kind": "firmware", "prompt": "Set up SPI1 as master (PA5 SCK, PA6 MISO, PA7 MOSI, PA4 as software chip select) at about 1 MHz and send a 4-byte test frame every second.", "peripherals": ["SPI1"]},
+    {"id": "iwdg", "kind": "firmware", "prompt": "Enable the independent watchdog with about a 1 second timeout, refresh it in the main loop, and blink PC13 so a reset is visible.", "peripherals": ["IWDG"]},
+    {"id": "low_power_stop", "kind": "firmware", "prompt": "Put the MCU in Stop mode and wake it with an EXTI rising edge on PA0; after wake-up restore the 72 MHz clock and blink PC13 three times.", "peripherals": ["PWR", "EXTI"]},
+    {"id": "register_blink", "kind": "firmware", "prompt": "Blink PC13 using only CMSIS register access (RCC->APB2ENR, GPIOC->CRH, GPIOC->ODR), no HAL GPIO functions.", "peripherals": ["RCC", "GPIOC"]},
+    {"id": "uart2_dma_tx", "kind": "firmware", "prompt": "Transmit a 64-byte status message on USART2 (PA2/PA3, 9600 baud) with DMA every 2 seconds.", "peripherals": ["USART2", "DMA1"]},
+    {"id": "can_loopback", "kind": "firmware", "prompt": "Configure CAN in loopback mode at 500 kbit/s, send one frame per second with ID 0x123 and toggle PC13 when it is received.", "peripherals": ["CAN"]},
+    {"id": "q_sysclk_max", "kind": "question", "prompt": "What is the maximum CPU frequency of the STM32F103C8?", "must_cite": ["72"]},
+    {"id": "q_usart1_pins", "kind": "question", "prompt": "Which pins carry USART1 TX and RX on the STM32F103C8, and what is the remap option?", "must_cite": ["PA9", "PA10"]},
+    {"id": "q_flash_ram", "kind": "question", "prompt": "How much flash and SRAM does the STM32F103C8 have?", "must_cite": ["64", "20"]},
+    {"id": "q_vdd_range", "kind": "question", "prompt": "What is the operating supply voltage range of the STM32F103x8?", "must_cite": ["2.0", "3.6"]},
+    {"id": "q_adc_channels", "kind": "question", "prompt": "How many ADC channels and ADCs does the STM32F103C8 have, and what is the conversion time?", "must_cite": ["1 µs"]},
+    {"id": "q_usart1_brr", "kind": "question", "prompt": "What is the address of the USART1 BRR register on the STM32F103C8?", "must_cite": ["0x40013808"]}
+  ]
+}

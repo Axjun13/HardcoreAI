@@ -1,7 +1,7 @@
 <script lang="ts">
   // Shown right after sign-in: create, import, open, rename and delete
   // projects. Opening a project enters the chat workspace.
-  import { workspaceStore } from "../../store";
+  import { workspaceStore, actions } from "../../store";
   import { Plus, FolderInput, Pencil, Trash2, Search, ArrowRight, Cpu } from "lucide-svelte";
   import AccountMenu from "./AccountMenu.svelte";
 
@@ -116,6 +116,11 @@
         </div>
         {#if loading}
           <div class="hc-empty">Loading projects…</div>
+        {:else if $workspaceStore.projectsError && !total}
+          <div class="hc-empty" role="alert">
+            {$workspaceStore.projectsError}
+            <div style="margin-top:8px"><button type="button" class="hc-btn sm" onclick={() => actions.refreshProjectList()}>Try again</button></div>
+          </div>
         {:else if !projects.length}
           <div class="hc-empty">{total ? "No projects match your search." : "No projects yet. Create your first one on the left."}</div>
         {:else}

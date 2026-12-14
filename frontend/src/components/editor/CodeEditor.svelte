@@ -4,8 +4,9 @@
   // App.svelte; saving still goes through actions.updateFileContent.
   import { onDestroy } from "svelte";
   import * as monaco from "monaco-editor";
-  import { workspaceStore, actions, DIFF_PREFIX } from "../../store";
+  import { workspaceStore, actions, DIFF_PREFIX, isDebugFile } from "../../store";
   import { renderMarkdown, languageForFile } from "../../lib/markdown";
+  import { parseProblems } from "../../lib/workflow";
 
   export let isLightTheme = false;
   export let buildState: "ok" | "failed" | "running" | "none" = "none";
@@ -88,6 +89,7 @@
       const path = $workspaceStore.activeFile;
       if (!path || path.startsWith(DIFF_PREFIX)) return;
       actions.updateFileContent(path, editor.getValue());
+      if (!editedSinceBuild.has(path)) editedSinceBuild = new Set([...editedSinceBuild, path]);
       saving = { ...saving, [path]: Date.now() };
       setTimeout(() => (saving = { ...saving }), 1300);
     });
@@ -138,17 +140,45 @@
 
   $: if (editor) {
     const decs: monaco.editor.IModelDeltaDecoration[] = [];
-    const base = (activeFile || "").split("/").pop() || "";
     if (activeFile) {
       for (const bp of s.debugBreakpoints) {
-        if (bp.file.endsWith(base)) decs.push({ range: new monaco.Range(bp.line, 1, bp.line, 1), options: { glyphMarginClassName: "gutter-breakpoint" } });
+        if (isDebugFile(bp.file, activeFile)) decs.push({ range: new monaco.Range(bp.line, 1, bp.line, 1), options: { glyphMarginClassName: "gutter-breakpoint" } });
       }
-      if (s.debugHalted && s.debugCurrentLine && s.debugCurrentFile?.endsWith(base)) {
+      if (s.debugHalted && s.debugCurrentLine && isDebugFile(s.debugCurrentFile, activeFile)) {
         decs.push({ range: new monaco.Range(s.debugCurrentLine, 1, s.debugCurrentLine, 1), options: { isWholeLine: true, className: "debug-line-highlight", glyphMarginClassName: "gutter-current-line" } });
       }
     }
     if (!decorations) decorations = editor.createDecorationsCollection(decs);
     else decorations.set(decs);
+  }
+
+  // Compiler errors and warnings from the last build, underlined in the open
+  // file (the same list the Problems tab shows).
+  // Line numbers go stale once the file is edited: hide its markers until the next build.
+  let editedSinceBuild = new Set<string>();
+  let markersForLogs: string[] | null = null;
+  $: if (s.buildLogs !== markersForLogs) { markersForLogs = s.buildLogs; editedSinceBuild = new Set(); }
+  $: buildProblems = parseProblems(s.buildLogs);
+  $: if (editor) {
+    const model = editor.getModel();
+    if (model) {
+      const path = (activeFile || "").replace(/\\/g, "/");
+      const markers = !path || isDiff || editedSinceBuild.has(activeFile || "") ? [] : buildProblems
+        .filter((p) => {
+          const f = p.file.replace(/\\/g, "/");
+          return f === path || f.endsWith("/" + path) || path.endsWith("/" + f);
+        })
+        .map((p) => ({
+          startLineNumber: p.line,
+          startColumn: p.column || 1,
+          endLineNumber: p.line,
+          endColumn: model.getLineMaxColumn(Math.min(Math.max(p.line, 1), model.getLineCount())),
+          message: p.message,
+          severity: p.severity === "error" ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+          source: "compiler",
+        }));
+      monaco.editor.setModelMarkers(model, "build", markers);
+    }
   }
 
   function initDiff(node: HTMLElement) {

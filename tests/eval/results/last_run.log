@@ -1,0 +1,22 @@
+Gold set OK: 36 questions match their expected pages.
+{
+  "index": {
+    "chunks": 211,
+    "ingest_seconds": 141.8,
+    "size_mb": 6.94
+  }
+}
+
+== hybrid ==  latency {'p50': 196.1, 'p95': 398.3}  peak memory 710.3 MB
+overall: {'questions': 36, 'recall@1': 0.639, 'recall@3': 0.861, 'recall@5': 0.972, 'recall@10': 1.0, 'mrr@10': 0.776}
+concept: {'questions': 21, 'recall@1': 0.571, 'recall@3': 0.81, 'recall@5': 0.952, 'recall@10': 1.0, 'mrr@10': 0.732}
+identifier: {'questions': 15, 'recall@1': 0.733, 'recall@3': 0.933, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.839}
+not found in top 10: none
+results: tests\eval\results\hybrid-20261212-200437.json
+
+== vector ==  latency {'p50': 128.6, 'p95': 179.5}  peak memory 710.3 MB
+overall: {'questions': 36, 'recall@1': 0.306, 'recall@3': 0.5, 'recall@5': 0.611, 'recall@10': 0.806, 'mrr@10': 0.441}
+concept: {'questions': 21, 'recall@1': 0.286, 'recall@3': 0.571, 'recall@5': 0.667, 'recall@10': 0.857, 'mrr@10': 0.457}
+identifier: {'questions': 15, 'recall@1': 0.333, 'recall@3': 0.4, 'recall@5': 0.533, 'recall@10': 0.733, 'mrr@10': 0.419}
+not found in top 10: ['f1-003', 'f1-019', 'f1-021', 'f1-027', 'f1-029', 'f1-030', 'f1-032']
+results: tests\eval\results\vector-20261212-200437.json

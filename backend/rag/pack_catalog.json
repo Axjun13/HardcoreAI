@@ -1,0 +1,4 @@
+{
+  "about": "Knowledge packs offered for download. Each entry: id, title, version, families, url (a .zip built with `python -m rag.packs build --export`), sha256 of that .zip, size_mb. Point RAG_PACK_CATALOG at another file to use a different list.",
+  "packs": []
+}

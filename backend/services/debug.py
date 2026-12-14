@@ -81,6 +81,43 @@ def _find_elf(project_path: str) -> Path | None:
         return elf
     return None
 
+def _breakpoint_location(project_path: str, file: str) -> str:
+    """Turn an editor path ("/src/main.cpp", "src\\main.cpp") into the
+    absolute, forward-slash path GDB matches against the ELF's line tables.
+    Paths outside the project (framework sources) are passed through."""
+    rel = file.replace("\\", "/").lstrip("/")
+    candidate = Path(project_path) / rel
+    if rel and candidate.is_file():
+        return candidate.resolve().as_posix()
+    return file.replace("\\", "/")
+
+
+async def _build_debug_firmware(project_path: str) -> str | None:
+    """Rebuild with debug information (``build_type = debug``: -Og -g3).
+
+    A normal Build is a release build without line tables, so breakpoints by
+    line and the source position could not work. Returns an error text, or None.
+    """
+    from services.hardware import config_override_args, ensure_platformio
+
+    def run() -> str | None:
+        try:
+            pio = ensure_platformio()
+        except RuntimeError as exc:
+            return f"Toolchain unavailable: {exc}"
+        extra = config_override_args(Path(project_path), {"build_type": "debug"})
+        try:
+            res = subprocess.run([pio, "run", "-d", project_path, *extra],
+                                 capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            return "The debug build timed out."
+        if res.returncode != 0:
+            return "The debug build failed:\n" + ((res.stdout or "") + (res.stderr or ""))[-1500:]
+        return None
+
+    return await asyncio.get_event_loop().run_in_executor(None, run)
+
+
 def _board_to_openocd_target(board: str) -> str:
     """Map a board id to an OpenOCD target config filename.
 
@@ -130,20 +167,25 @@ def _probe_to_openocd_interface(probe: str) -> str:
 def _find_gdb() -> str:
     """Locate arm-none-eabi-gdb, preferring the PlatformIO toolchain."""
     # Try PlatformIO toolchain locations
-    home = Path.home()
-    pio_toolchains = home / ".platformio" / "packages"
+    from services.hardware import platformio_packages_dir
+
+    pio_toolchains = platformio_packages_dir()
     if pio_toolchains.exists():
-        for gdb in sorted(pio_toolchains.rglob("arm-none-eabi-gdb*")):
-            if gdb.is_file() and os.access(gdb, os.X_OK):
-                return str(gdb)
+        # Prefer plain gdb: the "-py" build needs a matching Python 2.7 DLL
+        # and exits silently without one (it sorts first alphabetically).
+        found = [g for g in pio_toolchains.rglob("arm-none-eabi-gdb*") if g.is_file() and os.access(g, os.X_OK)]
+        found.sort(key=lambda g: (g.stem.endswith("-py"), str(g)))
+        if found:
+            return str(found[0])
     # Fall back to system PATH
     return "arm-none-eabi-gdb"
 
 
 def _find_openocd() -> str:
     """Locate openocd, preferring the PlatformIO-bundled version."""
-    home = Path.home()
-    pio_tool = home / ".platformio" / "packages" / "tool-openocd" / "bin" / "openocd"
+    from services.hardware import platformio_packages_dir
+
+    pio_tool = platformio_packages_dir() / "tool-openocd" / "bin" / "openocd"
     if pio_tool.exists():
         return str(pio_tool)
     # Check vendor dir in project root
@@ -155,8 +197,9 @@ def _find_openocd() -> str:
 
 def _find_openocd_scripts() -> str | None:
     """Return OpenOCD scripts dir (for -s flag)."""
-    home = Path.home()
-    scripts = home / ".platformio" / "packages" / "tool-openocd" / "openocd" / "scripts"
+    from services.hardware import platformio_packages_dir
+
+    scripts = platformio_packages_dir() / "tool-openocd" / "openocd" / "scripts"
     if scripts.exists():
         return str(scripts)
     return None
@@ -352,6 +395,9 @@ class DebugSession:
         self.stopped_file: str | None = None
         self.stopped_line: int | None = None
         self.stopped_reason: str | None = None
+        self.simulated = False  # True: built-in AVR simulator instead of a probe
+        self._sim_server = None
+        self._register_names: dict[int, str] | None = None
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -361,12 +407,22 @@ class DebugSession:
 
         device = registry.get(board)
         if device and not device.supports_live_debug:
+            from services import simulation
+
+            if simulation.backend_for(device.mcu) == "avr-sim":
+                error = await _build_debug_firmware(self.project_path)
+                if error:
+                    return self._error_snapshot(error)
+                return await self._start_avr_simulator(device)
             return self._error_snapshot(
                 f"{device.label} has no on-chip debug interface over its "
                 "bootloader — breakpoint/step debugging isn't available for "
                 "this board. Use Build + Upload and the serial monitor instead."
             )
 
+        error = await _build_debug_firmware(self.project_path)
+        if error:
+            return self._error_snapshot(error)
         elf = _find_elf(self.project_path)
         if not elf:
             return self._error_snapshot("No firmware .elf found. Please build the project first.")
@@ -468,6 +524,68 @@ class DebugSession:
 
         return await self._build_snapshot()
 
+    async def _start_avr_simulator(self, device) -> dict:
+        """No on-chip debugger (classic AVR over a bootloader): debug the same
+        firmware in the built-in AVR simulator through its GDB server."""
+        from services.debug_probe import avr_gdb
+        from services.sim import avr
+        from services.sim.avr_gdb import GdbServer
+
+        elf = _find_elf(self.project_path)
+        if not elf:
+            return self._error_snapshot("No firmware .elf found. Build the project first.")
+        gdb_bin = avr_gdb()
+        if not gdb_bin:
+            return self._error_snapshot(
+                "avr-gdb was not found. It comes with PlatformIO's AVR toolchain: build the project once to install it.")
+        try:
+            chunks, symbols = avr.load_elf(elf)
+            sim = avr.AvrSim(avr.part_for(device.mcu), chunks, symbols)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            return self._error_snapshot(f"The AVR simulator could not load this firmware: {exc}")
+        # Each Continue runs at most 2 simulated seconds, then stops by itself.
+        self._sim_server = GdbServer(sim, max_cycles=0, budget_cycles=2 * sim.cpu_hz, idle_timeout=None)
+        port = self._sim_server.start()
+        self._register_names = {**{i: f"r{i}" for i in range(32)}, 32: "sreg", 33: "sp", 34: "pc"}
+        self.simulated = True
+        try:
+            self._gdb = subprocess.Popen(
+                [gdb_bin, "--interpreter=mi2", "--quiet", str(elf)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1,
+            )
+        except OSError as exc:
+            self._sim_server.stop()
+            return self._error_snapshot(f"Could not start avr-gdb: {exc}")
+        self._loop = asyncio.get_event_loop()
+        self._reader_thread = threading.Thread(target=self._reader, daemon=True, name=f"gdb-reader-{self.project_id}")
+        self._reader_thread.start()
+        self._bridge_task = asyncio.create_task(self._bridge())
+        try:
+            await self._cmd(f"-target-select remote 127.0.0.1:{port}", timeout=8.0)
+        except Exception as exc:  # noqa: BLE001
+            await self.stop()
+            return self._error_snapshot(f"avr-gdb could not attach to the simulator: {exc}")
+        self.halted, self.running = True, False
+        # Run past the C runtime start-up to main(), like a hardware session's
+        # "reset halt" followed by the usual first breakpoint.
+        try:
+            await self._cmd("-break-insert -t main", timeout=5.0)
+            self.halted, self.running = False, True
+            self._write("-exec-continue\n")
+        except Exception:  # noqa: BLE001 - stay at the reset vector
+            pass
+        await self.event_queue.put({"type": "log", "text": (
+            f"{device.label} has no on-chip debugger, so this session runs your firmware in "
+            "HardcoreAI's AVR simulator. Breakpoints, stepping and variables work as on hardware; "
+            "Continue stops by itself after 2 simulated seconds. Peripherals are modelled, not real.\n")})
+        return await self._build_snapshot()
+
+    async def pause(self) -> None:
+        """Interrupt a running target (hardware sessions)."""
+        if not getattr(self, "simulated", False):
+            self._write("-exec-interrupt\n")
+
     async def stop(self) -> None:
         """Gracefully shut down GDB and OpenOCD."""
         if self._gdb and self._gdb.poll() is None:
@@ -488,6 +606,10 @@ class DebugSession:
             self._bridge_task.cancel()
 
         await self._kill_openocd()
+        server = getattr(self, "_sim_server", None)
+        if server is not None:
+            await asyncio.get_event_loop().run_in_executor(None, server.stop)
+            self._sim_server = None
         remove_session(self.project_id)
         log.info("Debug session stopped for project %s", self.project_id)
 
@@ -495,7 +617,12 @@ class DebugSession:
 
     async def set_breakpoint(self, file: str, line: int) -> dict:
         """Insert a breakpoint and return its id/file/line."""
-        resp = await self._cmd(f'-break-insert {file}:{line}')
+        # The editor names files from the project root ("/src/main.cpp"); GDB
+        # would read that as an absolute path and never match it.
+        location = _breakpoint_location(self.project_path, file)
+        resp = await self._cmd(f'-break-insert "{location}:{line}"')
+        if resp.get("class") == "error":
+            raise RuntimeError(resp.get("data", {}).get("msg") or f"GDB rejected {file}:{line}")
         bp_data = resp.get("data", {}).get("bkpt", {})
         bp_id = int(bp_data.get("number", self._bp_counter + 1))
         self._bp_counter = max(self._bp_counter, bp_id)
@@ -516,13 +643,20 @@ class DebugSession:
         self._write("-exec-continue\n")
 
     async def step_over(self) -> None:
-        self._write("-exec-next\n")
+        self._resume("-exec-next\n")
 
     async def step_into(self) -> None:
-        self._write("-exec-step\n")
+        self._resume("-exec-step\n")
 
     async def step_out(self) -> None:
-        self._write("-exec-finish\n")
+        self._resume("-exec-finish\n")
+
+    def _resume(self, command: str) -> None:
+        # Mark the target running before GDB answers, so nothing reads
+        # registers or the stack mid-step (the stop event sets halted again).
+        self.halted = False
+        self.running = True
+        self._write(command)
 
     # ── Snapshot ──────────────────────────────────────────────────────────────
 
@@ -564,7 +698,8 @@ class DebugSession:
     # ── GDB register / stack / locals readers ─────────────────────────────────
 
     async def _read_registers(self) -> list[dict]:
-        numbers = list(_ARM_REGISTER_NAMES.keys())
+        names = getattr(self, "_register_names", None) or _ARM_REGISTER_NAMES
+        numbers = list(names.keys())
         num_list = " ".join(str(n) for n in numbers)
         try:
             resp = await self._cmd(f"-data-list-register-values x {num_list}", timeout=3.0)
@@ -577,7 +712,7 @@ class DebugSession:
                     continue
                 try:
                     number = int(v.get("number", -1))
-                    name = _ARM_REGISTER_NAMES.get(number, f"r{number}")
+                    name = names.get(number, f"r{number}")
                     value = str(v.get("value", "0x0"))
                     regs.append({"name": name, "number": number, "value": value})
                 except Exception:
@@ -594,6 +729,9 @@ class DebugSession:
                 return []
             frames = []
             for item in stack_data:
+                if isinstance(item, str) and "=" in item:
+                    # MI lists of results arrive as 'frame={...}' strings.
+                    item = _parse_mi_tuple(item)
                 if isinstance(item, dict):
                     frame = item.get("frame", item)
                 elif isinstance(item, str):
@@ -705,12 +843,11 @@ class DebugSession:
                 line_str = frame.get("line")
                 self.stopped_line = int(line_str) if line_str else None
 
-            # Build and push a snapshot event
-            try:
-                snap = await self._build_snapshot()
-                await self.event_queue.put({"type": "stopped", "snapshot": snap})
-            except Exception:
-                await self.event_queue.put({"type": "stopped", "snapshot": {}})
+            # Build and push a snapshot event in its own task: the snapshot
+            # sends GDB commands whose replies come back through this very
+            # dispatcher, so awaiting it here deadlocked every command until
+            # its timeout.
+            asyncio.create_task(self._emit_stopped())
 
         # Target running
         elif t == "exec" and msg.get("class") == "running":
@@ -721,6 +858,13 @@ class DebugSession:
         # Console / log text → surface as debug_log event
         elif t in ("console", "log"):
             await self.event_queue.put({"type": "log", "text": msg.get("text", "")})
+
+    async def _emit_stopped(self) -> None:
+        try:
+            snap = await self._build_snapshot()
+            await self.event_queue.put({"type": "stopped", "snapshot": snap})
+        except Exception:  # noqa: BLE001
+            await self.event_queue.put({"type": "stopped", "snapshot": {}})
 
     async def _kill_openocd(self) -> None:
         if self._openocd and self._openocd.poll() is None:

@@ -1,4 +1,5 @@
 import { get, writable } from "svelte/store";
+import { notify } from "./lib/toast";
 import { api } from "./api";
 import type { GraphNode } from "./gitGraph";
 
@@ -94,6 +95,23 @@ export interface ChatMessage {
   streaming?: boolean;       // true while the SSE run is in flight
   proposals?: FileProposal[]; // staged file changes awaiting Allow/Reject
   agentRunId?: string;
+  verification?: VerificationReport; // what was actually checked about this run's code
+}
+
+export interface VerificationCheck {
+  level: "generated" | "compiled" | "static_checked" | "config_checked" | "simulated" | "serial_observed" | "hardware_confirmed";
+  label: string;
+  status: "passed" | "warnings" | "failed" | "skipped" | "not_run";
+  detail: string;
+  data?: { issues?: { severity: string; message: string; file?: string; line?: number }[] };
+}
+
+export interface VerificationReport {
+  run_id: string;
+  files: string[];
+  checks: VerificationCheck[];
+  verified_level: string;
+  summary: string;
 }
 
 export interface AgentContextStatus {
@@ -165,6 +183,27 @@ export interface PinConfig {
   edited?: boolean;
 }
 
+export interface RagPack {
+  id: string;
+  title: string;
+  version: string;
+  families: string[];
+  documents?: number;
+  compatible?: boolean;
+  /** True when this project searches the pack. */
+  active?: boolean;
+  size_mb?: number;
+}
+
+export interface RagPacks {
+  /** The project's MCU family, "" when its board is unknown. */
+  family: string;
+  /** "auto": packs for the project's family; "manual": a chosen list. */
+  mode: "auto" | "manual";
+  installed: RagPack[];
+  available: RagPack[];
+}
+
 export interface RagDocument {
   id: string;
   name: string;
@@ -176,6 +215,10 @@ export interface RagDocument {
   source?: "pdf" | "web";
   /** Original URL for web-scraped documents, empty string otherwise */
   url?: string;
+  /** "project" = this project's own index; "library" = the user's library */
+  scope?: "project" | "library";
+  /** "vendor" (official domain), "web" (other sites) or "user_upload" */
+  trustTier?: "vendor" | "web" | "user_upload";
 }
 
 export interface GitCommit {
@@ -201,6 +244,9 @@ export interface GitInfo {
 export interface BoardMeta {
   id: string;
   label: string;
+  /** Support level from the backend: full | partial | experimental | unsupported. */
+  support_status?: "full" | "partial" | "experimental" | "unsupported" | null;
+  support_label?: string | null;
   vendor?: string;
   manufacturer?: string | null;
   mcu_manufacturer?: string | null;
@@ -516,6 +562,8 @@ export const workspaceStore = writable({
   // Project & Files
   activeProjectId: getInitialActiveProjectId(),
   projectsList: [] as any[],
+  /** Why the project list could not be loaded (shown instead of an empty list). */
+  projectsError: "" as string,
   activeFile: getInitialActiveFile(),
   openFiles: getInitialOpenFiles(),
   // Proposal diff tabs opened in the editor area. Keyed by the synthetic tab id
@@ -614,12 +662,16 @@ export const workspaceStore = writable({
 
   // RAG Document State
   ragDocuments: initialRagDocs as RagDocument[],
+  // Documents indexed before per-project storage; searched only when enabled.
+  ragLibraryDocuments: [] as RagDocument[],
+  ragIncludeLibrary: false,
+  ragPacks: { family: "", mode: "auto", installed: [], available: [] } as RagPacks,
   ragUploadProgress: null as string | null,
   semanticQuery: "",
   semanticResults: [] as { file: string; match: string; score: number }[],
 
   // Library Manager State
-  libraryManagerTab: "discover" as "discover" | "installed" | "updates",
+  libraryManagerTab: "discover" as "discover" | "installed",
   availableLibraries: [] as any[],
   installedLibraries: [] as any[],
   libraryCategories: [] as string[],
@@ -641,6 +693,30 @@ const _INTERFACE_CFG_TO_PROBE: Record<string, "ST-Link V2" | "J-Link" | "CMSIS-D
   "interface/jlink.cfg": "J-Link",
   "interface/cmsis-dap.cfg": "CMSIS-DAP",
 };
+
+/** Run one debugger command; on failure show why and return to the halted state. */
+async function debugControl(call: "debugContinue" | "debugStepOver" | "debugStepInto" | "debugStepOut") {
+  const pid = get(workspaceStore).activeProjectId;
+  if (!pid) return;
+  workspaceStore.update(s => ({ ...s, debugHalted: false, debugCurrentLine: null }));
+  try {
+    await (api as any)[call](pid);
+  } catch (e) {
+    workspaceStore.update(s => ({
+      ...s,
+      debugHalted: true,
+      debugLog: [...s.debugLog, `${call.replace("debug", "")} failed: ${e instanceof Error ? e.message : String(e)}`],
+    }));
+  }
+}
+
+/** True when GDB's *fullPath* (absolute, either slash) is the project file *projectPath* ("/src/main.cpp"). */
+export function isDebugFile(fullPath: string | null | undefined, projectPath: string | null | undefined): boolean {
+  if (!fullPath || !projectPath) return false;
+  const full = fullPath.split("\\").join("/").toLowerCase();
+  const rel = projectPath.split("\\").join("/").replace(/^\/+/, "").toLowerCase();
+  return !!rel && (full === rel || full.endsWith("/" + rel));
+}
 
 export const actions = {
   loadBoardCatalog: async () => {
@@ -686,7 +762,8 @@ export const actions = {
 
     workspaceStore.update(s => ({
       ...s,
-      projectsList: projects
+      projectsList: projects,
+      projectsError: "",
     }));
 
     let activeProjectId: string | null = null;
@@ -713,8 +790,20 @@ export const actions = {
     }
   } catch (e) {
     console.error("Failed to load projects", e);
+    workspaceStore.update(s => ({ ...s, projectsError: e instanceof Error && /fetch|network/i.test(e.message) ? "Can't reach the HardcoreAI backend. It may still be starting, or it stopped: restart HardcoreAI if this persists." : `Could not load your projects: ${e instanceof Error ? e.message : String(e)}` }));
   }
 },
+
+  /** Reload the project list without opening a project. */
+  refreshProjectList: async () => {
+    try {
+      const projects = await api.getProjects();
+      workspaceStore.update(s => ({ ...s, projectsList: projects, projectsError: "" }));
+    } catch (e) {
+      console.warn("Failed to refresh projects", e);
+      workspaceStore.update(s => ({ ...s, projectsError: e instanceof Error && /fetch|network/i.test(e.message) ? "Can't reach the HardcoreAI backend. It may still be starting, or it stopped: restart HardcoreAI if this persists." : `Could not load your projects: ${e instanceof Error ? e.message : String(e)}` }));
+    }
+  },
 
   deleteProject: async (id: string) => {
     try {
@@ -722,7 +811,7 @@ export const actions = {
       await actions.loadProjects();
     } catch (e) {
       console.error("Failed to delete project", e);
-      alert("Failed to delete project");
+      notify("Failed to delete project");
     }
   },
 
@@ -1055,7 +1144,7 @@ export const actions = {
       await actions.loadGitStatus();
     } catch (e) {
       console.error("Failed to commit changes:", e);
-      alert("Failed to commit changes: " + (e instanceof Error ? e.message : String(e)));
+      notify("Failed to commit changes: " + (e instanceof Error ? e.message : String(e)));
     }
   },
   
@@ -1161,7 +1250,7 @@ export const actions = {
         await actions.loadGitStatus();
       } catch (e) {
         console.error("Failed to delete file on backend", e);
-        alert("Failed to delete file: " + (e instanceof Error ? e.message : String(e)));
+        notify("Failed to delete file: " + (e instanceof Error ? e.message : String(e)));
       }
     }
   },
@@ -1205,7 +1294,7 @@ export const actions = {
         await actions.loadGitStatus();
       } catch (e) {
         console.error("Failed to delete folder files on backend", e);
-        alert("Failed to delete folder content completely: " + (e instanceof Error ? e.message : String(e)));
+        notify("Failed to delete folder content completely: " + (e instanceof Error ? e.message : String(e)));
       }
     }
   },
@@ -1530,27 +1619,76 @@ export const actions = {
   fetchRagDocuments: async () => {
     try {
       const res = await api.listRagDocuments();
+      const toRagDocument = (doc: any, scope: "project" | "library"): RagDocument => {
+        const name = typeof doc === "string" ? doc : doc.name;
+        const sizeBytes = typeof doc === "string" ? 0 : (doc.size || 0);
+        const sizeKb = sizeBytes > 0 ? (sizeBytes / 1024).toFixed(1) + " KB" : "Unknown";
+        return {
+          id: `${scope}:${name}`,
+          name: name,
+          size: sizeKb,
+          chunks: 0,
+          status: "Ready in Database",
+          tokens: 0,
+          source: (doc.source as "pdf" | "web") ?? "pdf",
+          url: doc.url ?? "",
+          scope,
+          trustTier: doc.trust_tier,
+        };
+      };
       workspaceStore.update(s => ({
         ...s,
-        ragDocuments: res.documents.map((doc: any) => {
-          const name = typeof doc === "string" ? doc : doc.name;
-          const sizeBytes = typeof doc === "string" ? 0 : (doc.size || 0);
-          const sizeKb = sizeBytes > 0 ? (sizeBytes / 1024).toFixed(1) + " KB" : "Unknown";
-          return {
-            id: name,
-            name: name,
-            size: sizeKb,
-            chunks: 0,
-            status: "Ready in Database",
-            tokens: 0,
-            source: (doc.source as "pdf" | "web") ?? "pdf",
-            url: doc.url ?? "",
-          };
-        })
+        ragDocuments: (res.documents || []).map((doc: any) => toRagDocument(doc, "project")),
+        ragLibraryDocuments: (res.library_documents || []).map((doc: any) => toRagDocument(doc, "library")),
+        ragIncludeLibrary: Boolean(res.include_library),
       }));
     } catch (e) {
       console.error("Failed to fetch RAG docs", e);
     }
+    await actions.fetchRagPacks();
+  },
+
+  fetchRagPacks: async () => {
+    try {
+      const res = await api.getRagPacks();
+      workspaceStore.update(s => ({
+        ...s,
+        ragPacks: {
+          family: res.family || "",
+          mode: res.mode === "manual" ? "manual" : "auto",
+          installed: res.installed || [],
+          available: res.available || [],
+        },
+      }));
+    } catch (e) {
+      console.error("Failed to fetch knowledge packs", e);
+    }
+  },
+
+  /** Turn one pack on or off for this project (switches to a manual list). */
+  toggleRagPack: async (packId: string, on: boolean) => {
+    const active = get(workspaceStore).ragPacks.installed.filter(p => p.active).map(p => p.id);
+    const next = on ? [...new Set([...active, packId])] : active.filter(id => id !== packId);
+    try {
+      await api.setRagPacks(next);
+    } catch (e) {
+      console.error("Failed to update knowledge packs", e);
+    }
+    await actions.fetchRagPacks();
+  },
+
+  useAutomaticRagPacks: async () => {
+    try {
+      await api.setRagPacks(null);
+    } catch (e) {
+      console.error("Failed to update knowledge packs", e);
+    }
+    await actions.fetchRagPacks();
+  },
+
+  installRagPack: async (packId: string) => {
+    await api.installRagPack(packId);
+    await actions.fetchRagPacks();
   },
 
   uploadDocument: async (file: File) => {
@@ -1595,19 +1733,30 @@ export const actions = {
         ragUploadProgress: null,
         ragDocuments: s.ragDocuments.filter(d => d.id !== id)
       }));
-      alert(`Failed to upload document: ${e.message}`);
+      notify(`Failed to upload document: ${e.message}`);
     }
   },
 
-  deleteRagDocument: async (filename: string) => {
+  deleteRagDocument: async (filename: string, scope: "project" | "library" = "project") => {
     try {
-      await api.deleteRagDocument(filename);
-      workspaceStore.update(s => ({
-        ...s,
-        ragDocuments: s.ragDocuments.filter(d => d.name !== filename)
-      }));
+      await api.deleteRagDocument(filename, scope);
+      workspaceStore.update(s => scope === "library"
+        ? { ...s, ragLibraryDocuments: s.ragLibraryDocuments.filter(d => d.name !== filename) }
+        : { ...s, ragDocuments: s.ragDocuments.filter(d => d.name !== filename) });
     } catch (e) {
       console.error("Failed to delete doc", e);
+    }
+  },
+
+  setRagIncludeLibrary: async (includeLibrary: boolean) => {
+    const previous = get(workspaceStore).ragIncludeLibrary;
+    workspaceStore.update(s => ({ ...s, ragIncludeLibrary: includeLibrary }));
+    try {
+      const res = await api.setRagIncludeLibrary(includeLibrary);
+      workspaceStore.update(s => ({ ...s, ragIncludeLibrary: Boolean(res.include_library) }));
+    } catch (e) {
+      console.error("Failed to update library setting", e);
+      workspaceStore.update(s => ({ ...s, ragIncludeLibrary: previous }));
     }
   },
 
@@ -1660,7 +1809,7 @@ export const actions = {
         ragUploadProgress: null,
         ragDocuments: s.ragDocuments.filter(d => d.id !== tempId)
       }));
-      alert(`Failed to ingest URL: ${e.message}`);
+      notify(`Failed to ingest URL: ${e.message}`);
     }
   },
 
@@ -1752,6 +1901,23 @@ export const actions = {
       }
       return { ...s, aiMessages, openFiles, activeFile, diffTabs };
     });
+  },
+
+  /** The user reports whether this run's firmware works on their board. */
+  confirmRunOnHardware: async (msgId: string, works: boolean) => {
+    const msg = get(workspaceStore).aiMessages.find((m: ChatMessage) => m.id === msgId);
+    const runId = msg?.verification?.run_id || msg?.agentRunId;
+    if (!runId) return;
+    try {
+      const report = await api.confirmRunOnHardware(runId, works);
+      workspaceStore.update(s => {
+        const aiMessages = s.aiMessages.map((m: ChatMessage) => m.id === msgId ? { ...m, verification: report } : m);
+        if (s.activeProjectId) api.saveConversationHistory(s.activeProjectId, aiMessages).catch(console.error);
+        return { ...s, aiMessages };
+      });
+    } catch (e) {
+      console.error("Failed to record the hardware result", e);
+    }
   },
 
   approveProposal: async (msgId: string, path: string) => {
@@ -2166,6 +2332,11 @@ export const actions = {
               m.text = "Do you approve this plan?";
             });
             break;
+          case "verification":
+            patchAiMsg(m => {
+              m.verification = ev.report as VerificationReport;
+            });
+            break;
           case "final":
             patchAiMsg(m => {
               // Only overwrite text if we are not in an interactive wait state.
@@ -2192,7 +2363,12 @@ export const actions = {
               }
               if (m.status !== "waiting_for_user" && m.status !== "waiting_for_approval") {
                 const f = finalizeFields(ev.status, ev.final, ev.question, ev.options);
-                m.text = m.text?.trim() || f.text;
+                // The backend's final text carries the verification footer (and
+                // any correction of unchecked claims), so it wins over the
+                // streamed draft when the run completed.
+                m.text = (ev.status === "completed" && typeof ev.final === "string" && ev.final.trim())
+                  ? ev.final.trim()
+                  : (m.text?.trim() || f.text);
                 m.status = f.status;
                 if (ev.status === "waiting_for_user") { m.text = ev.question || m.text; m.options = ev.options; }
                 if (ev.status === "waiting_for_approval") { m.plan = ev.final; m.text = "Do you approve this plan?"; }
@@ -2201,6 +2377,9 @@ export const actions = {
             // `proposals` is the authoritative final diff set computed on the
             // backend. Reconcile against the live-streamed proposals so the
             // message ends with exactly the changes the user can approve.
+            if (ev.verification) {
+              patchAiMsg(m => { m.verification = ev.verification as VerificationReport; });
+            }
             if (Array.isArray(ev.proposals)) {
               patchAiMsg(m => {
                 const list = (m.proposals ||= []);
@@ -2316,7 +2495,7 @@ export const actions = {
       await actions.loadProjects();
     } catch (e) {
       console.error("Failed to rename project", e);
-      alert("Failed to rename project");
+      notify("Failed to rename project");
     }
   },
 
@@ -2331,7 +2510,7 @@ export const actions = {
       }));
     } catch (e) {
       console.error("Failed to delete project", e);
-      alert("Failed to delete project");
+      notify("Failed to delete project");
     }
   },
 
@@ -2372,7 +2551,7 @@ export const actions = {
     }
   },
 
-  setLibraryManagerTab: (tab: "discover" | "installed" | "updates") => {
+  setLibraryManagerTab: (tab: "discover" | "installed") => {
     workspaceStore.update(s => ({ ...s, libraryManagerTab: tab }));
     if (tab === "installed") {
       let pid: string | null = null;
@@ -2407,7 +2586,7 @@ export const actions = {
     let projectId: string | null = null;
     workspaceStore.subscribe(s => { projectId = s.activeProjectId; })();
     if (!projectId) {
-      alert("No active project. Open a project first.");
+      notify("No active project. Open a project first.");
       return;
     }
     workspaceStore.update(s => ({
@@ -2443,7 +2622,7 @@ export const actions = {
         installedLibraries: s.installedLibraries.filter((l: any) => l.id !== libraryId)
       }));
     } catch (e: any) {
-      alert("Failed to uninstall: " + e.message);
+      notify("Failed to uninstall: " + e.message);
     }
   },
 
@@ -2570,36 +2749,15 @@ export const actions = {
     }
   },
 
-  continueExecution: async () => {
-    let pid: string | null = null;
-    workspaceStore.subscribe(s => { pid = s.activeProjectId; })();
+  continueExecution: () => debugControl("debugContinue"),
+  stepOver: () => debugControl("debugStepOver"),
+  stepInto: () => debugControl("debugStepInto"),
+  stepOut: () => debugControl("debugStepOut"),
+  pauseExecution: async () => {
+    const pid = get(workspaceStore).activeProjectId;
     if (!pid) return;
-    workspaceStore.update(s => ({ ...s, debugHalted: false, debugCurrentLine: null }));
-    try { await api.debugContinue(pid); } catch (e) { /* handle */ }
-  },
-
-  stepOver: async () => {
-    let pid: string | null = null;
-    workspaceStore.subscribe(s => { pid = s.activeProjectId; })();
-    if (!pid) return;
-    workspaceStore.update(s => ({ ...s, debugHalted: false, debugCurrentLine: null }));
-    try { await api.debugStepOver(pid); } catch (e) { /* handle */ }
-  },
-
-  stepInto: async () => {
-    let pid: string | null = null;
-    workspaceStore.subscribe(s => { pid = s.activeProjectId; })();
-    if (!pid) return;
-    workspaceStore.update(s => ({ ...s, debugHalted: false, debugCurrentLine: null }));
-    try { await api.debugStepInto(pid); } catch (e) { /* handle */ }
-  },
-
-  stepOut: async () => {
-    let pid: string | null = null;
-    workspaceStore.subscribe(s => { pid = s.activeProjectId; })();
-    if (!pid) return;
-    workspaceStore.update(s => ({ ...s, debugHalted: false, debugCurrentLine: null }));
-    try { await api.debugStepOut(pid); } catch (e) { /* handle */ }
+    try { await api.debugPause(pid); }
+    catch (e) { workspaceStore.update(s => ({ ...s, debugLog: [...s.debugLog, `Pause failed: ${e instanceof Error ? e.message : String(e)}`] })); }
   },
 
   handleDebugEvent: (event: any) => {
@@ -2640,15 +2798,14 @@ export const actions = {
           if (state.debugHalted && state.debugCurrentFile) {
             state.debugLog = [...state.debugLog, `[Halted] ${state.debugCurrentFile}:${state.debugCurrentLine} (${state.debugStopReason || 'unknown'})`];
             
-            // Auto-switch to file
-            const fileName = state.debugCurrentFile.split('/').pop();
-            // find path in open files if possible
-            const matchingFile = state.fileTree.find(f => f.path.endsWith(fileName!));
-            if (matchingFile) {
-              state.activeFile = matchingFile.path;
-              if (!state.openFiles.includes(matchingFile.path)) {
-                state.openFiles = [...state.openFiles, matchingFile.path];
-              }
+            // Show the file when it is part of the project (not a framework source).
+            const paths: string[] = [];
+            const walk = (nodes: any[]) => nodes?.forEach((n: any) => { if (n.path) paths.push(n.path); if (n.children) walk(n.children); });
+            walk(state.fileTree);
+            const match = paths.find(p => isDebugFile(state.debugCurrentFile, p));
+            if (match) {
+              state.activeFile = match;
+              if (!state.openFiles.includes(match)) state.openFiles = [...state.openFiles, match];
             }
           }
         }

@@ -445,8 +445,9 @@ def test_new_filesystem_and_search_tools():
     assert "src/utils.h" not in tb.files # deleted!
 
 
-def test_auto_approve_covers_plans_and_builds_but_never_flash(monkeypatch):
-    """Auto-approve applies code workflow changes, not physical hardware writes."""
+def test_builds_need_no_approval_but_flash_always_does(monkeypatch):
+    """Builds run in the shadow workspace without approval; flashing a board
+    always asks, even with auto-approve."""
     from types import SimpleNamespace
 
     _, CodingToolbox = _import_agent()
@@ -463,9 +464,7 @@ def test_auto_approve_covers_plans_and_builds_but_never_flash(monkeypatch):
         auto_approve=False,
     )
 
-    # A model cannot grant itself either permission through its tool arguments.
-    with pytest.raises(ConfirmActionException):
-        tb.build(confirmed=True)
+    # A model cannot grant itself flash permission through its tool arguments.
     with pytest.raises(ConfirmActionException):
         tb.flash(confirmed=True)
 
@@ -489,10 +488,11 @@ def test_auto_approve_covers_plans_and_builds_but_never_flash(monkeypatch):
     )
 
     monkeypatch.setattr(hardware, "prepare_shadow_workspace", lambda project_id, staged: Path("."))
-    tb.auto_approve = True
-    assert "auto-approved" in tb.propose_plan("1. Edit firmware")
+    # Without auto-approve, a build still runs: it only touches the shadow copy.
     assert "Build SUCCESS" in tb.build()
     assert build_calls == ["test_proj"]
+    tb.auto_approve = True
+    assert "auto-approved" in tb.propose_plan("1. Edit firmware")
 
     # Even auto-approve plus confirmed=True cannot flash a board.
     with pytest.raises(ConfirmActionException) as excinfo:

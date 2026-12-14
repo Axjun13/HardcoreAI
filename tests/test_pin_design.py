@@ -121,3 +121,33 @@ def test_voltage_parsing():
     assert parse_voltage_range("1.71 V to 3.6 V") == (1.71, 3.6)
     assert parse_voltage_range("5V") == (5.0, 5.0)
     assert parse_voltage_range("Unresolved") is None
+
+
+def test_board_programmer_and_cable_get_no_gpio_pins():
+    """The board itself, a programmer and a cable in the parts list are not wired to GPIO."""
+    from services.pin_design import check_design, design_pin_assignments, off_board_reason
+
+    board = {"id": "bluepill_f103c8", "name": "STM32 Blue Pill", "mcu": "STM32F103C8T6", "platform": "ststm32"}
+    gpio = lambda *names: [{"name": n, "label": n, "role": "gpio"} for n in names]
+    parts = [
+        {"name": "STM32 Blue Pill", "pins": gpio("B10", "B11", "R", "A9"), "protocols": ["GPIO"]},
+        {"name": "USB 2.0 Type-A to Micro-B Cable", "pins": [], "protocols": []},
+        {"name": "ST-LINK/V2 In-Circuit Debugger/Programmer", "pins": gpio("TMS_SWDIO", "NRST"), "protocols": ["SWD"]},
+        {"name": "Push button", "pins": gpio("OUT"), "protocols": ["GPIO"]},
+    ]
+    assert [off_board_reason(p, board) for p in parts] == ["board", "tool", "tool", ""]
+    assignments = design_pin_assignments(board, parts)
+    assert {a["component"] for a in assignments} == {"Push button"}
+    issues = check_design(board, parts, assignments)
+    assert not [i for i in issues if i["severity"] == "error"]
+    assert any(i["code"] == "debug_header" and "ST-LINK" in i["message"] for i in issues)
+    assert not any("operating voltage not found" in i["message"] and "Blue Pill" in i["message"] for i in issues)
+
+
+def test_voltage_range_with_one_unit():
+    from services.pin_design import parse_voltage_range
+
+    assert parse_voltage_range("3.3-6V") == (3.3, 6.0)
+    assert parse_voltage_range("2.7 to 5.5 V") == (2.7, 5.5)
+    assert parse_voltage_range("1.71 V to 3.6 V") == (1.71, 3.6)
+    assert parse_voltage_range("5V") == (5.0, 5.0)

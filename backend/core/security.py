@@ -45,7 +45,9 @@ async def get_current_user(authorization: str = Header(None)) -> dict:
     _access_token.set(token)
 
     if token == "TEST_TOKEN":
-        if os.environ.get("ALLOW_TEST_TOKEN", "").lower() not in {"1", "true", "yes"}:
+        # Never in the installed app, whatever the environment says.
+        if (os.environ.get("ALLOW_TEST_TOKEN", "").lower() not in {"1", "true", "yes"}
+                or os.environ.get("HARDCOREAI_PACKAGED") == "1"):
             raise HTTPException(status_code=401, detail="Invalid auth token")
         test_user = "cee19697-23d0-44f1-8e98-1460239ed921"
         _user_id.set(test_user)

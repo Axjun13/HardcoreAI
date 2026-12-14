@@ -29,7 +29,12 @@ _BINARY_EXTS = {
 
 
 def default_projects_root() -> Path:
-    """Return the app-owned project root for the current desktop platform."""
+    """Return the app-owned project root for the current desktop platform.
+
+    ``HARDCOREAI_PROJECTS_DIR`` overrides it (a settings choice, and tests)."""
+    override = os.environ.get("HARDCOREAI_PROJECTS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
     if sys.platform.startswith("win"):
         local_app_data = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         return Path(local_app_data) / "HardcoreAI" / "projects" if local_app_data else Path.home() / "AppData" / "Local" / "HardcoreAI" / "projects"

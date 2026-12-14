@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "description": "Seed retrieval gold set for STM32F103 (Blue Pill). A question counts as answered when a retrieved chunk comes from the expected document and one of the expected pages. Every expected page must contain at least one must_contain_any phrase; run_retrieval_eval.py --validate checks this against the PDF.",
+  "documents": {
+    "DS5319": {
+      "filename": "stm32f103c8.pdf",
+      "title": "STM32F103x8/xB datasheet, DS5319 Rev 20",
+      "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+      "obtain_from": "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf"
+    }
+  },
+  "questions": [
+    {"id": "f1-001", "kind": "concept", "doc": "DS5319", "question": "What is the maximum CPU frequency of the STM32F103C8?", "expected_pages": [1, 9], "must_contain_any": ["72 MHz"]},
+    {"id": "f1-002", "kind": "concept", "doc": "DS5319", "question": "How much SRAM does the STM32F103xB have?", "expected_pages": [1, 9], "must_contain_any": ["20 Kbytes"]},
+    {"id": "f1-003", "kind": "concept", "doc": "DS5319", "question": "How much flash memory do the STM32F103x8 and STM32F103xB have?", "expected_pages": [1, 14], "must_contain_any": ["64 or 128 Kbytes"]},
+    {"id": "f1-004", "kind": "concept", "doc": "DS5319", "question": "What crystal frequency range does the HSE oscillator accept?", "expected_pages": [1, 15, 52], "must_contain_any": ["4-16 MHz", "4 to 16 MHz"]},
+    {"id": "f1-005", "kind": "concept", "doc": "DS5319", "question": "What is the frequency of the LSI RC oscillator that clocks the independent watchdog?", "expected_pages": [1, 12], "must_contain_any": ["40 kHz"]},
+    {"id": "f1-006", "kind": "concept", "doc": "DS5319", "question": "What is the maximum system clock when the HSI is used as the PLL input?", "expected_pages": [12], "must_contain_any": ["64 MHz"]},
+    {"id": "f1-007", "kind": "concept", "doc": "DS5319", "question": "What clock does the USB peripheral need, and which oscillators must be enabled for it?", "expected_pages": [12], "must_contain_any": ["48 MHz"]},
+    {"id": "f1-008", "kind": "concept", "doc": "DS5319", "question": "Which APB2 frequency gives a 1 microsecond ADC conversion time?", "expected_pages": [12], "must_contain_any": ["14 MHz"]},
+    {"id": "f1-009", "kind": "concept", "doc": "DS5319", "question": "Which oscillator is the CPU clock right after reset?", "expected_pages": [15], "must_contain_any": ["internal RC 8 MHz oscillator is selected"]},
+    {"id": "f1-010", "kind": "concept", "doc": "DS5319", "question": "How many EXTI lines does the external interrupt controller have?", "expected_pages": [15], "must_contain_any": ["19 edge"]},
+    {"id": "f1-011", "kind": "concept", "doc": "DS5319", "question": "Which voltage regulator mode is used in Stop mode and what happens in Standby?", "expected_pages": [16], "must_contain_any": ["low-power (LPR)"]},
+    {"id": "f1-012", "kind": "concept", "doc": "DS5319", "question": "What does the programmable voltage detector do?", "expected_pages": [16], "must_contain_any": ["programmable voltage detector"]},
+    {"id": "f1-013", "kind": "concept", "doc": "DS5319", "question": "How many DMA channels are there and which peripherals can use DMA?", "expected_pages": [17], "must_contain_any": ["7-channel"]},
+    {"id": "f1-014", "kind": "concept", "doc": "DS5319", "question": "How many backup registers are there and how much data can they hold without VDD?", "expected_pages": [17], "must_contain_any": ["ten 16-bit"]},
+    {"id": "f1-015", "kind": "concept", "doc": "DS5319", "question": "How many ADCs are there and how many external channels can each ADC use?", "expected_pages": [20], "must_contain_any": ["Two 12-bit"]},
+    {"id": "f1-016", "kind": "concept", "doc": "DS5319", "question": "What is the maximum GPIO toggling speed on APB2?", "expected_pages": [20], "must_contain_any": ["18 MHz"]},
+    {"id": "f1-017", "kind": "concept", "doc": "DS5319", "question": "What is the operating temperature range of the device?", "expected_pages": [10, 49], "must_contain_any": ["Operating temperature"]},
+    {"id": "f1-018", "kind": "concept", "doc": "DS5319", "question": "What are the absolute maximum ratings for the supply voltage?", "expected_pages": [37], "must_contain_any": ["Absolute maximum ratings"]},
+    {"id": "f1-019", "kind": "concept", "doc": "DS5319", "question": "Which errata sheet applies to the STM32F103x8/B?", "expected_pages": [9], "must_contain_any": ["ES096"]},
+    {"id": "f1-020", "kind": "concept", "doc": "DS5319", "question": "What is the supply current in Standby mode?", "expected_pages": [44], "must_contain_any": ["Supply current in Standby"]},
+    {"id": "f1-021", "kind": "concept", "doc": "DS5319", "question": "How much current can PC13, PC14 and PC15 sink?", "expected_pages": [33], "must_contain_any": ["3 mA"]},
+    {"id": "f1-022", "kind": "identifier", "doc": "DS5319", "question": "Which pin is USART1_TX by default?", "expected_pages": [31], "must_contain_any": ["USART1_TX"]},
+    {"id": "f1-023", "kind": "identifier", "doc": "DS5319", "question": "Which pin is USART1_RX by default?", "expected_pages": [31], "must_contain_any": ["USART1_RX"]},
+    {"id": "f1-024", "kind": "identifier", "doc": "DS5319", "question": "Where can USART1_TX and USART1_RX be remapped to?", "expected_pages": [32], "must_contain_any": ["USART1_TX"]},
+    {"id": "f1-025", "kind": "identifier", "doc": "DS5319", "question": "Which pins carry SWDIO and SWCLK?", "expected_pages": [31, 32], "must_contain_any": ["SWDIO", "SWCLK"]},
+    {"id": "f1-026", "kind": "identifier", "doc": "DS5319", "question": "Which pins are I2C1_SCL and I2C1_SDA?", "expected_pages": [32, 33], "must_contain_any": ["I2C1_SCL"]},
+    {"id": "f1-027", "kind": "identifier", "doc": "DS5319", "question": "Which pins are SPI1_SCK, SPI1_MISO and SPI1_MOSI by default?", "expected_pages": [29], "must_contain_any": ["SPI1_SCK"]},
+    {"id": "f1-028", "kind": "identifier", "doc": "DS5319", "question": "Which pins are USART2_TX and USART2_RX by default?", "expected_pages": [29], "must_contain_any": ["USART2_TX"]},
+    {"id": "f1-029", "kind": "identifier", "doc": "DS5319", "question": "Which pins are I2C2_SCL and I2C2_SDA?", "expected_pages": [30], "must_contain_any": ["I2C2_SCL"]},
+    {"id": "f1-030", "kind": "identifier", "doc": "DS5319", "question": "Which pins are SPI2_SCK, SPI2_MISO and SPI2_MOSI?", "expected_pages": [30], "must_contain_any": ["SPI2_SCK"]},
+    {"id": "f1-031", "kind": "identifier", "doc": "DS5319", "question": "Which pins are CANRX and CANTX?", "expected_pages": [31, 32, 33], "must_contain_any": ["CANRX"]},
+    {"id": "f1-032", "kind": "identifier", "doc": "DS5319", "question": "What is the base address of USART1 (0x4001 3800)?", "expected_pages": [34], "must_contain_any": ["0x4001 3800"]},
+    {"id": "f1-033", "kind": "identifier", "doc": "DS5319", "question": "Where is AFIO in the memory map?", "expected_pages": [34], "must_contain_any": ["AFIO"]},
+    {"id": "f1-034", "kind": "identifier", "doc": "DS5319", "question": "Which pin is JTDO and what is it remapped to?", "expected_pages": [32], "must_contain_any": ["JTDO"]},
+    {"id": "f1-035", "kind": "identifier", "doc": "DS5319", "question": "What is TS_vrefint, the ADC sampling time when reading the internal reference voltage?", "expected_pages": [40], "must_contain_any": ["TS_vrefint"]},
+    {"id": "f1-036", "kind": "identifier", "doc": "DS5319", "question": "Which pin is PC13-TAMPER-RTC in the LQFP48 package?", "expected_pages": [28], "must_contain_any": ["PC13"]}
+  ]
+}

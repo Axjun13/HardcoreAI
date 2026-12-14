@@ -18,8 +18,9 @@ from boards.family_map import derive_family_info
 from boards.pio_importer import import_arduino_framework_boards, import_boards
 from boards.stm32_part import derive_package_pin_count
 
-CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "boards_cache.json"
-CUSTOM_PATH = Path(__file__).resolve().parent.parent / "data" / "boards_custom.json"
+from core.paths import DATA_DIR as _DATA_DIR  # noqa: E402
+CACHE_PATH = _DATA_DIR / "boards_cache.json"
+CUSTOM_PATH = _DATA_DIR / "boards_custom.json"
 FULL_CATALOG_MINIMUM = 1_000
 
 # Curated, hand-verified entries. These always take priority over imported
@@ -431,7 +432,25 @@ class BoardRegistry:
         # Existing curated seed keeps precedence for backward compatibility;
         # custom boards still win over every built-in source.
         merged = {**self._catalog, **self._imported, **_SEED, **self._custom}
-        return sorted((self._with_pinout_metadata(d) for d in merged.values()), key=lambda d: d.id)
+        return sorted((self._with_pinout_metadata(self._fill_platform(d)) for d in merged.values()), key=lambda d: d.id)
+
+    # Arch -> PlatformIO platform, for hand-curated boards that never recorded one.
+    _ARCH_PLATFORM = {"arm-stm32": "ststm32", "avr": "atmelavr", "arm-samd": "atmelsam", "arm-renesas": "renesas-ra"}
+
+    def _fill_platform(self, device: Device) -> Device:
+        """Curated seed boards (uno, nodemcuv2, the Nucleo set, ...) override the
+        PlatformIO import but were written without ``pio_platform``; take it from
+        the imported entry with the same id, else derive it from the arch."""
+        if device.pio_platform or not device.supported:
+            return device
+        imported = self._imported.get(device.id)
+        platform = imported.pio_platform if imported else None
+        if not platform:
+            if device.arch == "xtensa":
+                platform = "espressif8266" if "8266" in f"{device.family} {device.mcu}" else "espressif32"
+            else:
+                platform = self._ARCH_PLATFORM.get(device.arch)
+        return device.model_copy(update={"pio_platform": platform}) if platform else device
 
     def default(self) -> Device:
         return _SEED["bluepill_f103c8"]
@@ -496,7 +515,7 @@ class BoardRegistry:
     def get(self, board_id: str) -> Device | None:
         device = self._custom.get(board_id) or _SEED.get(board_id) or self._imported.get(board_id) or self._catalog.get(board_id)
         if device:
-            device = self._with_pinout_metadata(device)
+            device = self._with_pinout_metadata(self._fill_platform(device))
         if device and device.full_pinout is None:
             from boards.pinout import get_full_pinout
             pinout = get_full_pinout(board_id, mcu=device.mcu)

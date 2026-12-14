@@ -5,7 +5,9 @@ from __future__ import annotations
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Literal
 
+from pydantic import BaseModel, Field
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -18,6 +20,7 @@ from fastapi import (
 from core.security import get_current_user_id
 from db.session import db_session
 from rag import RAGService
+from rag.service import SCOPE_LIBRARY, SCOPE_PROJECT
 from schemas import RagQueryRequest
 from services.projects import get_project_or_404
 
@@ -53,7 +56,7 @@ async def upload_documents(
     tmp_path = Path(tmpdir)
     for doc in documents:
         if doc.filename:
-            file_path = tmp_path / doc.filename
+            file_path = tmp_path / Path(doc.filename).name
             with open(file_path, "wb") as f:
                 shutil.copyfileobj(doc.file, f)
 
@@ -61,31 +64,27 @@ async def upload_documents(
     return {"message": "Files uploaded successfully and are being ingested."}
 
 
-@router.get("/api/projects/{project_id}/rag/documents")
-async def list_documents(project_id: str, user_id: str = Depends(get_current_user_id)):
-    """List all documents in the user's RAG data directory.
+def _document_entries(svc: RAGService, scope: str) -> list[dict]:
+    """Describe the files in one store's documents folder.
 
-    Each document entry includes:
-    - ``name``   — filename as stored on disk
-    - ``size``   — file size in bytes
-    - ``source`` — ``"web"`` for scraped pages, ``"pdf"`` for uploaded PDFs/files
-    - ``url``    — original URL (web documents only, empty string otherwise)
+    Each entry includes ``name``, ``size``, ``source`` (``"web"`` for scraped
+    pages and PDFs, ``"pdf"`` for uploaded files), ``url`` (web documents
+    only), ``scope`` (``"project"`` or ``"library"``) and ``trust_tier``
+    (``"vendor"``, ``"web"`` or ``"user_upload"``).
     """
-    with db_session(user_id) as session:
-        get_project_or_404(session, project_id, user_id)
-    svc = RAGService(user_id=user_id, project_id=project_id)
     if not svc.config.data_dir.exists():
-        return {"documents": []}
+        return []
 
-    from rag.service import WEB_PREFIX
+    from rag.service import WEB_PREFIX, trust_tier_for_url
 
+    web_pdfs = svc.web_sources()
     documents = []
-    for f in svc.config.data_dir.iterdir():
+    for f in sorted(svc.config.data_dir.iterdir()):
         if not f.is_file():
             continue
         is_web = f.name.startswith(WEB_PREFIX)
-        source_url = ""
-        if is_web:
+        source_url = web_pdfs.get(f.name, "")
+        if is_web and not source_url:
             # Read only the first line to extract the stored URL header.
             try:
                 with open(f, encoding="utf-8", errors="replace") as fh:
@@ -99,56 +98,167 @@ async def list_documents(project_id: str, user_id: str = Depends(get_current_use
             "size": f.stat().st_size,
             "source": "web" if is_web else "pdf",
             "url": source_url,
+            "scope": scope,
+            "trust_tier": trust_tier_for_url(source_url) if is_web else "user_upload",
         })
+    return documents
 
-    return {"documents": documents}
+
+def _board_family(board_id: str | None) -> str:
+    """MCU family of a board id, or "" when unknown."""
+    if not board_id:
+        return ""
+    try:
+        from boards.registry import registry
+
+        board = registry.get(board_id)
+    except Exception:
+        return ""
+    family = getattr(board, "family", "") if board else ""
+    return "" if not family or family.startswith("unknown") else family
+
+
+def _pack_entries(selected: list[str] | None, family: str) -> dict:
+    from rag.packs import installed_packs, load_catalog, packs_for
+
+    active = {p["id"] for p in packs_for(selected, family)}
+    installed = [
+        {
+            "id": p["id"],
+            "title": p.get("title", p["id"]),
+            "version": p.get("version", ""),
+            "families": p.get("families", []),
+            "documents": len(p.get("documents", [])),
+            "compatible": p["compatible"],
+            "active": p["id"] in active,
+        }
+        for p in installed_packs()
+    ]
+    have = {(p["id"], p["version"]) for p in installed}
+    available = [
+        {k: e.get(k) for k in ("id", "title", "version", "families", "size_mb")}
+        for e in load_catalog()
+        if (e["id"], str(e.get("version", ""))) not in have
+    ]
+    return {"installed": installed, "available": available, "mode": "auto" if selected is None else "manual"}
+
+
+@router.get("/api/projects/{project_id}/rag/packs")
+async def list_packs(project_id: str, user_id: str = Depends(get_current_user_id)):
+    """Installed knowledge packs (with whether this project searches each)
+    and catalog packs not installed yet."""
+    with db_session(user_id) as session:
+        project = get_project_or_404(session, project_id, user_id)
+        family = _board_family(getattr(project, "board_id", None))
+    settings = RAGService(user_id=user_id, project_id=project_id).get_settings()
+    return {"family": family, **_pack_entries(settings.get("packs"), family)}
+
+
+@router.post("/api/projects/{project_id}/rag/packs/{pack_id}/install")
+async def install_catalog_pack(project_id: str, pack_id: str, user_id: str = Depends(get_current_user_id)):
+    """Download a catalog pack, verify its SHA-256 and install it.
+
+    Only ids from the catalog are accepted: the server never fetches a URL
+    supplied by the client.
+    """
+    from fastapi.concurrency import run_in_threadpool
+    from rag.packs import PackError, install_from_catalog
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    try:
+        manifest = await run_in_threadpool(install_from_catalog, pack_id)
+    except PackError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Pack download failed: {exc}") from exc
+    return {"installed": manifest.get("id"), "version": manifest.get("version")}
+
+
+@router.get("/api/projects/{project_id}/rag/documents")
+async def list_documents(project_id: str, user_id: str = Depends(get_current_user_id)):
+    """List this project's documents, plus the user's library.
+
+    ``documents`` holds only this project's files. ``library_documents`` holds
+    files indexed before per-project storage existed; the project searches
+    them only when ``include_library`` is on.
+    """
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    svc = RAGService(user_id=user_id, project_id=project_id)
+    library = svc.library()
+    return {
+        "documents": _document_entries(svc, SCOPE_PROJECT),
+        "library_documents": _document_entries(library, SCOPE_LIBRARY) if library else [],
+        "include_library": bool(svc.get_settings().get("include_library")),
+    }
 
 
 @router.post("/api/projects/{project_id}/rag/search")
 async def search_documents(project_id: str, payload: RagQueryRequest, user_id: str = Depends(get_current_user_id)):
     with db_session(user_id) as session:
-        get_project_or_404(session, project_id, user_id)
+        project = get_project_or_404(session, project_id, user_id)
+        family = _board_family(getattr(project, "board_id", None))
     svc = RAGService(user_id=user_id, project_id=project_id)
-    if not svc.config.db_path.exists():
+    res = svc.query(payload.query, chip_family=family, k=payload.k, include_library=payload.include_library)
+    if res.get("returncode") != 0 and "no such table: chunks" in str(res.get("stderr", "")):
         return {"context": [], "message": "Knowledge base not initialized"}
-
-    res = svc.query(payload.query, k=payload.k)
     return res
 
 
-def _rebuild_in_background(user_id: str, project_id: str):
+class RagSettingsRequest(BaseModel):
+    include_library: bool | None = None
+    # Omit to keep; null = automatic (packs for the project's MCU family).
+    packs: list[str] | None = Field(default=None)
+
+
+@router.get("/api/projects/{project_id}/rag/settings")
+async def get_rag_settings(project_id: str, user_id: str = Depends(get_current_user_id)):
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    return RAGService(user_id=user_id, project_id=project_id).get_settings()
+
+
+@router.put("/api/projects/{project_id}/rag/settings")
+async def update_rag_settings(
+    project_id: str,
+    payload: RagSettingsRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
     svc = RAGService(user_id=user_id, project_id=project_id)
-    if svc.config.db_path.exists():
-        svc.config.db_path.unlink()
-    if svc.config.data_dir.exists() and any(svc.config.data_dir.iterdir()):
-        svc.ingest()
+    changes = {}
+    if payload.include_library is not None:
+        changes["include_library"] = payload.include_library
+    if "packs" in payload.model_fields_set:
+        changes["packs"] = payload.packs
+    try:
+        return svc.set_settings(**changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/api/projects/{project_id}/rag/documents/{filename}")
 async def delete_document(
     project_id: str,
     filename: str,
-    background_tasks: BackgroundTasks,
+    scope: Literal["project", "library"] = SCOPE_PROJECT,
     user_id: str = Depends(get_current_user_id),
 ):
+    """Delete one document and its chunks from the project or the library."""
     with db_session(user_id) as session:
         get_project_or_404(session, project_id, user_id)
     svc = RAGService(user_id=user_id, project_id=project_id)
-    file_path = svc.config.data_dir / filename
-    if not file_path.exists() or not file_path.is_file() or ".." in filename or "/" in filename:
+    target = svc.library() if scope == SCOPE_LIBRARY else svc
+    if target is None or not target.remove_document(filename):
         raise HTTPException(status_code=404, detail="File not found")
-
-    file_path.unlink()
-    background_tasks.add_task(_rebuild_in_background, user_id, project_id)
-    return {"message": "Document deleted and database rebuild queued"}
+    return {"message": "Document deleted"}
 
 
 # ---------------------------------------------------------------------------
 # Web-scraping endpoints
 # ---------------------------------------------------------------------------
-
-
-from pydantic import BaseModel  # noqa: E402 — after router definition for readability
 
 
 class ScrapeUrlRequest(BaseModel):

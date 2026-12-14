@@ -1,0 +1,39 @@
+{
+  "provider": "cloud",
+  "results": [
+    {
+      "id": "q_usart1_pins",
+      "kind": "question",
+      "answered": true,
+      "cited": false,
+      "facts_found": [
+        "PA9",
+        "PA10"
+      ],
+      "facts_missing": [],
+      "unverified_values": [],
+      "invalid_citations": [],
+      "seconds": 7.1,
+      "sources": [
+        "stm32f103c8.pdf, page 34",
+        "stm32f103c8.pdf, page 33",
+        "stm32f103c8.pdf, page 32",
+        "stm32f103c8.pdf, page 32",
+        "stm32f103c8.pdf, page 31",
+        "STM32F103C8Tx register file (SVD), USART1",
+        "Project board facts ()"
+      ],
+      "answer": "The provided sources do not contain information on which pins carry USART1 TX and RX or what the remap options are. \n\nThis information would typically be found in the STM32F103x8/STM32F103xB datasheet (in the earlier pages of Table 5, \"Medium-density STM32F103xx pin definitions\") or in the STM32F10xxx Reference Manual (RM0008), in the AFIO (Alternate Function I/O) section.\n\nGeneral knowledge (not from the sources):\nBy default, USART1_TX is mapped to pin PA9 and USART1_RX is mapped to pin PA10. When USART1 is remapped via software (using the AFIO_MAPR register), USART1_TX moves to PB6 and USART1_RX moves to PB7.\n\n**Sources**\n- (the answer cites none of the sources)"
+    }
+  ],
+  "summary": {
+    "questions": {
+      "tasks": 1,
+      "answered_from_sources": 1,
+      "cited_rate": 0.0,
+      "fact_recall": 1.0,
+      "answers_with_unverified_values": 0,
+      "invalid_citations": 0
+    }
+  }
+}

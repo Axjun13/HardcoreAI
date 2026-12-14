@@ -7,6 +7,8 @@
   import { api } from "./api";
   import { authConfigured, authState, signInWithOAuth, signOut, switchUser } from "./auth";
   import { workspaceStore, actions } from "./store";
+  import { notify } from "./lib/toast";
+  import Toasts from "./components/shell/Toasts.svelte";
   import { latestGeneratedFiles } from "./lib/workflow";
   import { research, loadResearch, setActModeHandler } from "./lib/research";
   import { ensureConnected as ensureSerialConnected } from "./lib/serial";
@@ -282,12 +284,7 @@
 
   /** Refresh the project list without auto-opening a project (unlike actions.loadProjects). */
   async function refreshProjectList() {
-    try {
-      const projects = await api.getProjects();
-      workspaceStore.update((st) => ({ ...st, projectsList: projects }));
-    } catch (e) {
-      console.warn("Failed to refresh projects", e);
-    }
+    await actions.refreshProjectList();
   }
 
   async function createProject(name: string, description: string): Promise<boolean> {
@@ -315,7 +312,7 @@
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.toLowerCase().includes("project limit")) showProjectLimit = true;
-      else alert(`Could not create the project: ${message}`);
+      else notify(`Could not create the project: ${message}`);
       return false;
     }
   }
@@ -353,7 +350,7 @@
         projectsList: st.projectsList.map((p: any) => (String(p.id) === String(id) ? { ...p, ...updated } : p)),
       }));
     } catch (e) {
-      alert(`Could not rename the project: ${e instanceof Error ? e.message : String(e)}`);
+      notify(`Could not rename the project: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -371,7 +368,7 @@
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.toLowerCase().includes("project limit")) showProjectLimit = true;
-      else alert(`Import failed: ${message}`);
+      else notify(`Import failed: ${message}`);
     } finally {
       projectPending = false;
     }
@@ -394,7 +391,7 @@
         try {
           await api.deleteProject(project.id);
         } catch (e) {
-          alert(`Could not delete the project: ${e instanceof Error ? e.message : String(e)}`);
+          notify(`Could not delete the project: ${e instanceof Error ? e.message : String(e)}`);
           return;
         }
         workspaceStore.update((st) => ({ ...st, projectsList: st.projectsList.filter((p: any) => String(p.id) !== String(project.id)) }));
@@ -475,7 +472,7 @@
     try {
       await dialog.run();
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      notify(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -488,7 +485,7 @@
     try {
       await dialog.run(value);
     } catch (err) {
-      alert(err instanceof Error ? err.message : String(err));
+      notify(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -676,3 +673,5 @@
     </div>
   {/if}
 {/if}
+
+<Toasts />

@@ -94,7 +94,6 @@ async def debug_start(
         from boards import device_manager
         with db_session(user_id) as db:
             board = device_manager.for_project(project_id, db).id
-    print(f"[DEBUG STEP32] resolved board = {board}")
 
     try:
         session = debug_svc.get_or_create_session(project_id, project_path)
@@ -180,7 +179,7 @@ async def debug_set_breakpoint(
     try:
         bp = await session.set_breakpoint(payload.file, payload.line)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not set breakpoint: {e}")
+        raise HTTPException(status_code=400, detail=f"Could not set breakpoint: {e}")
     return bp
 
 
@@ -249,3 +248,16 @@ async def debug_step_out(
         raise HTTPException(status_code=409, detail="Target is not halted.")
     await session.step_out()
     return {"status": "stepping"}
+
+
+@router.post("/api/projects/{project_id}/debug/pause")
+async def debug_pause(
+    project_id: str,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, str]:
+    """Interrupt a running target (simulator sessions stop by themselves)."""
+    session = _get_active_session(project_id)
+    if session.halted:
+        return {"status": "halted"}
+    await session.pause()
+    return {"status": "pausing"}

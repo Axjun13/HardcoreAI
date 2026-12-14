@@ -16,7 +16,8 @@
   export let onDelete: (path: string, isFolder: boolean) => void;
 
   let explorerTab: "files" | "debug" = "files";
-  let showCopilot = true;
+  // Narrow windows show the Copilot as a slide-over panel: start it closed there.
+  let showCopilot = typeof window === "undefined" || window.innerWidth > 860;
   let bottomHeight = 240;
   let dragging = false;
 
@@ -76,6 +77,6 @@
   {#if showCopilot}
     <CopilotPane {workingPhrase} onClose={() => (showCopilot = false)} />
   {:else}
-    <button type="button" class="hc-btn sm" style="position:absolute;right:16px;bottom:40px;z-index:10" onclick={() => (showCopilot = true)}><Sparkles size={13} /> Copilot</button>
+    <button type="button" class="hc-btn sm hc-copilot-open" onclick={() => (showCopilot = true)}><Sparkles size={13} /> Copilot</button>
   {/if}
 </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { workspaceStore, actions } from "../store";
   import { api } from "../api";
+  import ProjectMemoryPanel from "./ProjectMemoryPanel.svelte";
   import { 
     Upload, 
     FileText, 
@@ -75,7 +76,27 @@
 
   async function deleteDoc(name: string) {
     if (!confirm(`Delete "${name}" from this project's knowledge base?`)) return;
-    await actions.deleteRagDocument(name);
+    await actions.deleteRagDocument(name, "project");
+  }
+
+  async function deleteLibraryDoc(name: string) {
+    if (!confirm(`Delete "${name}" from your library? Every project that searches your library loses it.`)) return;
+    await actions.deleteRagDocument(name, "library");
+  }
+
+  let packBusy = "";
+  let packError = "";
+
+  async function installPack(id: string) {
+    packBusy = id;
+    packError = "";
+    try {
+      await actions.installRagPack(id);
+    } catch (e) {
+      packError = e instanceof Error ? e.message : String(e);
+    } finally {
+      packBusy = "";
+    }
   }
 
   // Web search & ingest: search, then fetch and index the top pages.
@@ -210,7 +231,11 @@
               {/if}
               {#if doc.source === "web"}
                 <span class="dot-separator">•</span>
-                <span class="web-source-badge">🌐 Web</span>
+                {#if doc.trustTier === "vendor"}
+                  <span class="web-source-badge" title="From the chip vendor's website">🌐 Vendor doc</span>
+                {:else}
+                  <span class="web-source-badge" title="Unofficial web page: ranked below vendor documents">🌐 Web (unofficial)</span>
+                {/if}
               {/if}
             </div>
           </div>
@@ -231,6 +256,96 @@
         </div>
       {/each}
     </div>
+
+    {#if $workspaceStore.ragPacks.installed.length > 0 || $workspaceStore.ragPacks.available.length > 0}
+      <div class="rag-section-title" style="margin-top: 14px;">
+        <BookOpen size={13} style="color: var(--accent-cyan);" />
+        <span>KNOWLEDGE PACKS</span>
+      </div>
+      <p class="library-note">
+        {#if $workspaceStore.ragPacks.mode === "auto"}
+          Vendor documents prepared for each MCU family. This project uses the packs for
+          {$workspaceStore.ragPacks.family || "its board's family (board family unknown, so none)"}.
+        {:else}
+          This project uses the packs ticked below.
+          <button class="link-button" onclick={() => actions.useAutomaticRagPacks()}>Use the packs for this board instead</button>
+        {/if}
+      </p>
+      {#each $workspaceStore.ragPacks.installed as pack}
+        <label class="library-toggle" title={pack.compatible ? "" : "Built for another embedding model, so it can't be searched"}>
+          <input
+            type="checkbox"
+            checked={pack.active}
+            disabled={!pack.compatible}
+            onchange={(e) => actions.toggleRagPack(pack.id, (e.currentTarget as HTMLInputElement).checked)}
+          />
+          <span>{pack.title} <span class="pack-meta">v{pack.version} · {pack.families.join(", ")} · {pack.documents ?? 0} docs</span></span>
+        </label>
+      {/each}
+      {#each $workspaceStore.ragPacks.available as pack}
+        <div class="library-toggle">
+          <span>{pack.title} <span class="pack-meta">v{pack.version} · {pack.families.join(", ")}{pack.size_mb ? ` · ${pack.size_mb} MB` : ""}</span></span>
+          <button class="link-button" disabled={packBusy !== ""} onclick={() => installPack(pack.id)}>
+            {packBusy === pack.id ? "Installing…" : "Install"}
+          </button>
+        </div>
+      {/each}
+      {#if packError}<p class="library-note" style="color: var(--accent-danger, #e5534b);">{packError}</p>{/if}
+    {/if}
+
+    {#if $workspaceStore.ragLibraryDocuments.length > 0}
+      <div class="rag-section-title" style="margin-top: 14px;">
+        <BookOpen size={13} style="color: var(--accent-violet);" />
+        <span>MY LIBRARY ({$workspaceStore.ragLibraryDocuments.length})</span>
+      </div>
+      <label class="library-toggle">
+        <input
+          type="checkbox"
+          checked={$workspaceStore.ragIncludeLibrary}
+          onchange={(e) => actions.setRagIncludeLibrary((e.currentTarget as HTMLInputElement).checked)}
+        />
+        <span>Search my library in this project</span>
+      </label>
+      <p class="library-note">
+        Documents you added before each project had its own knowledge base. They are shared by all your
+        projects and are searched here only when this box is ticked.
+      </p>
+      <div class="rag-doc-list">
+        {#each $workspaceStore.ragLibraryDocuments as doc}
+          <div class="doc-card">
+            <div class="doc-icon-cell">
+              {#if doc.source === "web"}
+                <Globe size={16} style="color: var(--accent-cyan);" />
+              {:else}
+                <FileText size={16} style="color: var(--accent-violet);" />
+              {/if}
+            </div>
+            <div class="doc-info-cell">
+              <span class="doc-name" title={doc.url || doc.name}>{doc.name}</span>
+              <div class="doc-meta">
+                <span>{doc.size}</span>
+                {#if doc.source === "web"}
+                  <span class="dot-separator">•</span>
+                  <span class="web-source-badge">🌐 Web</span>
+                {/if}
+              </div>
+            </div>
+            <div class="doc-status-cell">
+              <span class="status-badge ready">Library</span>
+            </div>
+            <button
+              class="delete-doc-btn"
+              onclick={() => deleteLibraryDoc(doc.name)}
+              title="Delete document from your library"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <ProjectMemoryPanel />
   </div>
 
   <!-- Right Side: Semantic Snippet Search + Web Search Placeholder -->
@@ -499,6 +614,43 @@
     margin: 0;
     font-size: 0.65rem;
     color: var(--text-light);
+  }
+
+  .library-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 4px;
+    font-size: 12px;
+    color: var(--text-primary, inherit);
+    cursor: pointer;
+  }
+
+  .pack-meta {
+    opacity: 0.6;
+    font-size: 11px;
+  }
+
+  .link-button {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--accent-cyan);
+    font-size: 11px;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+
+  .link-button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .library-note {
+    margin: 0 0 8px;
+    font-size: 11px;
+    line-height: 1.4;
+    opacity: 0.7;
   }
 
   .rag-doc-list {

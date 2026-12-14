@@ -1,0 +1,43 @@
+// Minimal STM32F1 RCC for Renode, which has no RCC model for this part.
+// Reads return what was written, with each clock's READY flag always
+// computed from its ON bit (the HAL writes read values back) and SWS mirroring SW, so HAL clock setup (HSE, PLL, LSE, LSI) does
+// not wait forever. It does not model frequencies.
+rcc: Python.PythonPeripheral @ sysbus 0x40021000
+    size: 0x400
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x0: 0x83, 0x24: 0x0C000000}
+elif request.IsRead:
+    v = regs.get(request.Offset, 0)
+    if request.Offset == 0x0:
+        v = (v & ~0x2020002) | ((v & 0x1) << 1) | ((v & 0x10000) << 1) | ((v & 0x1000000) << 1)
+    elif request.Offset == 0x4:
+        v = (v & ~0xC) | ((v & 0x3) << 2)
+    elif request.Offset == 0x20 or request.Offset == 0x24:
+        v = (v & ~0x2) | ((v & 0x1) << 1)
+    request.Value = v
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+'''
+
+// Cortex-M3 bit-band aliases (the HAL sets PLLON, LSION and others through
+// them; SRAM bit-band is left out because Renode maps that whole region as
+// RAM already). Renode's stm32f103.repl does not map them.
+bitbandPeripherals: Miscellaneous.BitBanding @ sysbus <0x42000000, +0x2000000>
+    peripheralBase: 0x40000000
+
+
+// FLASH interface registers: keep what is written, so the HAL can read back
+// the wait states it set (HAL_RCC_ClockConfig fails otherwise).
+flashInterface: Python.PythonPeripheral @ sysbus 0x40022000
+    size: 0x400
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x0: 0x30}
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+'''

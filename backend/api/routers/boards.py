@@ -11,6 +11,7 @@ from boards.family_map import (
     derive_samd_info,
 )
 from boards.registry import registry
+from boards.compatibility import compatibility_index, compile_results, for_board, summary as compat_summary
 from boards import stm32_metadata
 from boards.stm32_part import derive_package_pin_count
 from core.security import get_current_user_id
@@ -30,10 +31,15 @@ def list_boards(
     framework: str | None = None,
     debug_interface: str | None = None,
     q: str | None = None,
+    status: str | None = None,
 ) -> list[dict]:
-    """List boards with composable catalog filters and free-text search."""
+    """List boards with composable catalog filters and free-text search.
+
+    Each board carries ``support_status`` (full / partial / experimental /
+    unsupported) and its label; ``status`` filters on it."""
     registry.ensure_full_catalog()
     boards = registry.list()
+    index = compatibility_index()
     if family:
         boards = [b for b in boards if family.lower() in b.family.lower()]
     if manufacturer:
@@ -52,7 +58,23 @@ def list_boards(
     if q:
         needle = q.lower()
         boards = [b for b in boards if needle in " ".join(filter(None, [b.id, b.label, b.mcu, b.family, b.manufacturer, b.mcu_manufacturer, b.series])).lower()]
-    return [b.model_dump() for b in boards]
+    if status:
+        boards = [b for b in boards if (index.get(b.id) or {}).get("status") == status.lower()]
+    out = []
+    for b in boards:
+        row = b.model_dump()
+        compat = index.get(b.id) or {}
+        row["support_status"] = compat.get("status")
+        row["support_label"] = compat.get("status_label")
+        out.append(row)
+    return out
+
+
+@router.get("/compatibility/summary")
+def compatibility_summary() -> dict:
+    """Counts of boards per support status, plus validation details."""
+    rows = list(compatibility_index().values())
+    return {**compat_summary(rows), "validation": compile_results().get("generated_at")}
 
 
 @router.get("/search")
@@ -65,7 +87,11 @@ def get_board(board_id: str) -> dict:
     device = registry.get(board_id)
     if not device:
         raise HTTPException(status_code=404, detail=f"Unknown board: {board_id}")
-    return device.model_dump()
+    row = device.model_dump()
+    row["compatibility"] = for_board(device)
+    row["support_status"] = row["compatibility"]["status"]
+    row["support_label"] = row["compatibility"]["status_label"]
+    return row
 
 
 @router.post("/refresh")

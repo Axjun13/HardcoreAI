@@ -26,7 +26,7 @@ from services.hardware import (
 # Registry helpers
 # ---------------------------------------------------------------------------
 
-_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+from core.paths import DATA_DIR as _DATA_DIR  # noqa: E402
 _REGISTRY_PATH = _DATA_DIR / "libraries.json"
 
 _registry_cache: list[dict[str, Any]] | None = None

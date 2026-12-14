@@ -13,11 +13,23 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from sqlmodel import Session
 
+from core.config import IS_SQLITE
 from db.session import engine
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if IS_SQLITE:
+        from db.local import init_local_database
+
+        init_local_database()
+        yield
+        return
+    _migrate_postgres()
+    yield
+
+
+def _migrate_postgres() -> None:
     # Verify connectivity early so a bad password fails loudly at startup.
     with Session(engine) as session:
         session.exec(text("SELECT 1"))
@@ -244,4 +256,3 @@ async def lifespan(app: FastAPI):
             END $$;
         """))
         session.commit()
-    yield

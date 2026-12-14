@@ -32,3 +32,8 @@ __pycache__/
 
 # --- Release packaging ---
 release/
+
+# --- Retrieval benchmark (vendor PDFs are downloaded, not committed) ---
+tests/eval/corpus/*
+!tests/eval/corpus/README.md
+tests/eval/.cache/

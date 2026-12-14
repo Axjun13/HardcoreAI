@@ -9,7 +9,12 @@ const configuredProvider =
     ? "google"
     : "github";
 
-export const authConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+// Local end-to-end testing only: `vite` (dev) with VITE_E2E_TEST_TOKEN and a
+// backend started with ALLOW_TEST_TOKEN=1. `import.meta.env.DEV` is false in
+// production builds, so this whole path is removed from the shipped app.
+const e2eToken = import.meta.env.DEV ? (import.meta.env.VITE_E2E_TEST_TOKEN || "").trim() : "";
+
+export const authConfigured = Boolean(e2eToken || (supabaseUrl && supabaseAnonKey));
 
 export type AuthState = {
   loading: boolean;
@@ -41,6 +46,11 @@ function errorMessage(error: unknown): string {
 }
 
 export async function initializeAuth(): Promise<void> {
+  if (e2eToken) {
+    const user = { id: "cee19697-23d0-44f1-8e98-1460239ed921", email: "e2e@local.test", user_metadata: { full_name: "E2E Tester" } } as unknown as User;
+    authState.set({ loading: false, session: { access_token: e2eToken, user } as unknown as Session, user, error: "" });
+    return;
+  }
   if (!supabase) {
     authState.set({
       loading: false,
@@ -133,6 +143,7 @@ export async function switchUser(): Promise<boolean> {
 }
 
 export async function getAccessToken(): Promise<string> {
+  if (e2eToken) return e2eToken;
   if (!supabase) throw new Error("Supabase authentication is not configured.");
 
   let session = get(authState).session;
@@ -160,7 +171,7 @@ export async function authenticatedFetch(
 ): Promise<Response> {
   const accessToken = await getAccessToken();
   let response = await fetch(input, withAuthorization(init, accessToken));
-  if (response.status !== 401 || !supabase) return response;
+  if (response.status !== 401 || !supabase || e2eToken) return response;
 
   const refreshed = await supabase.auth.refreshSession();
   const replacementToken = refreshed.data.session?.access_token;

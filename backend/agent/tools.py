@@ -15,6 +15,7 @@ Both share read-only inspection tools so the model can always re-orient itself.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from typing import Any
 
 from . import editmatch
@@ -192,6 +193,19 @@ class Toolbox:
         # so a "fix" that changes nothing is caught.
         self._failed_builds = 0
         self._last_failure_signature: frozenset[str] | None = None
+        # Phase 2: shared run facts and the verification ledger (set by the
+        # solver; tools also work without them).
+        from agent.verification import VerificationLedger
+
+        self.context = None
+        self.device = None
+        self.research_state: dict[str, Any] = {}
+        self.ledger = VerificationLedger(project_id=str(project_id or ""), board_id=str(target_board_id or ""))
+        # Signature of the sources at the last build / flash, so checks know
+        # whether they still describe the current code.
+        self._built_signature: str | None = None
+        self._flashed_signature: str | None = None
+        self._firmware_path = ""
 
     def drain_pending_changes(self) -> list[str]:
         """Return paths whose content changed since they were last surfaced.
@@ -363,6 +377,18 @@ class Toolbox:
         )
         return f"{self._describe_component(c)}\nPins:\n{pins}"
 
+    def _target_family(self) -> str:
+        if not self.target_board_id:
+            return ""
+        try:
+            from boards.registry import registry
+
+            target = registry.get(self.target_board_id)
+        except Exception:
+            return ""
+        family = getattr(target, "family", "") if target else ""
+        return "" if not family or family.startswith("unknown") else family
+
     @tool
     def search_hardware_manuals(self, query: str) -> str:
         """Search the user's uploaded reference manuals and datasheets for hardware information."""
@@ -371,7 +397,9 @@ class Toolbox:
         from rag import RAGService
         try:
             svc = RAGService(user_id=str(self.user_id), project_id=str(self.project_id))
-            result = svc.query(query)
+            # Keep answers to this project's MCU family; untagged documents
+            # (web pages, generic notes) are always eligible.
+            result = svc.query(query, chip_family=self._target_family())
             if result.get("returncode") != 0:
                 err = result.get('stderr', '').strip()
                 if "no such table: chunks" in err:
@@ -458,33 +486,52 @@ class Toolbox:
     def build(self, confirmed: bool = False) -> str:
         """Actually compile the firmware with PlatformIO (same as the Build button).
 
-        Use this whenever asked to build/compile/make. Stores the full compiler
-        output so a later read_build_output() returns it. Returns a short summary
-        (status + the tail of the log) for the model.
+        Use this whenever asked to build/compile/make, and after writing code to
+        check it compiles. Stores the full compiler output so a later
+        read_build_output() returns it. After a successful build it also runs
+        static analysis, configuration checks (pins, clocks, peripherals) and a
+        register-name check, and reports their findings.
 
-        Requires user approval unless session auto-approve is enabled. The
-        `confirmed` argument is retained for compatibility but is deliberately
-        ignored: model-supplied arguments are not proof of user permission."""
+        Builds run in a private copy of the project (the shadow workspace), so
+        they never touch the user's files and need no approval. Flashing a board
+        is separate and always needs approval. `confirmed` is ignored."""
         if not self.project_id:
             return "ERROR: No project is associated with this run; cannot build."
-        explicitly_approved = getattr(self, "user_confirmed_action", "") == "build"
-        if not (explicitly_approved or self.auto_approve):
-            raise ConfirmActionException(
-                action="build",
-                question="The agent wants to build (compile) the firmware. Allow the build to run?",
-            )
-        if explicitly_approved:
+        if getattr(self, "user_confirmed_action", "") == "build":
             self.user_confirmed_action = ""
-        from services import hardware
+        return self._run_build_and_checks()
 
-        # Build a copy that includes this run's unapproved edits; the real
-        # project folder only has what the user has already allowed.
-        staged = {
+    def _staged_changes(self) -> dict[str, str | None]:
+        """This run's unapproved edits: path -> new content (None = deleted)."""
+        return {
             path: (meta or {}).get("content", "") if path in self.files else None
             for path in set(self.files) | set(self.baseline)
             for meta in [self.files.get(path)]
             if (meta or {}).get("content") != (self.baseline.get(path) or {}).get("content")
         }
+
+    def changed_source_paths(self) -> list[str]:
+        from agent.verification import is_source
+
+        return sorted(p for p, content in self._staged_changes().items() if content is not None and is_source(p))
+
+    def source_signature(self) -> str:
+        import hashlib
+
+        digest = hashlib.sha256()
+        for path in sorted(self.files):
+            digest.update(path.encode())
+            digest.update(str((self.files[path] or {}).get("content", "")).encode())
+        return digest.hexdigest()
+
+    def needs_build(self) -> bool:
+        """True when this run changed sources that no build has seen yet."""
+        return bool(self.changed_source_paths()) and self._built_signature != self.source_signature()
+
+    def _run_build_and_checks(self) -> str:
+        from services import hardware
+
+        staged = self._staged_changes()
         try:
             shadow = hardware.prepare_shadow_workspace(self.project_id, staged)
         except OSError as exc:
@@ -492,7 +539,58 @@ class Toolbox:
         result = hardware.build_project(self.project_id, workspace=shadow)
         # Persist the real output so read_build_output() reflects this build.
         self.build_output = result.output or ""
-        return self._build_report(result)
+        self._built_signature = self.source_signature()
+        self.ledger.invalidate_after_edit()
+        if result.success:
+            self.ledger.record("compiled", "passed", f"PlatformIO build succeeded in {result.duration_s}s.",
+                               {"firmware_path": str(result.firmware_path or "")})
+            self._firmware_path = str(result.firmware_path or "")
+        else:
+            self.ledger.record("compiled", "failed", f"PlatformIO build failed (exit {result.returncode}).")
+        report = self._build_report(result)
+        if result.success:
+            report += "\n\n" + self._post_build_checks(Path(shadow) if shadow else None)
+        return report
+
+    def _post_build_checks(self, workspace) -> str:
+        """Static analysis, configuration and register checks on this run's code."""
+        from services.config_checks import render_config_report, run_config_checks
+        from services.static_analysis import render_static_report, run_cppcheck
+
+        sections = []
+        changed = [p for p in self.changed_source_paths() if not p.endswith("platformio.ini")]
+        if workspace is not None and changed:
+            static = run_cppcheck(Path(workspace), changed)
+        else:
+            static = {"status": "skipped", "issues": [], "detail": "No changed C/C++ sources."}
+        self.ledger.record("static_checked", static["status"], static["detail"], {"issues": static["issues"][:50]})
+        sections.append(render_static_report(static))
+
+        config = run_config_checks(self.files, self.device, self.research_state)
+        mcu = str(getattr(self.device, "mcu", "") or "")
+        if mcu:
+            try:
+                from boards.registers import check_code
+
+                code = "\n".join(
+                    str((self.files.get(p) or {}).get("content", "")) for p in changed
+                )
+                registers = check_code(mcu, code)
+            except Exception as exc:  # noqa: BLE001 — a missing SVD must not break the build report
+                registers = {"status": "skipped", "issues": [], "detail": str(exc)}
+            if registers["status"] != "skipped":
+                config["issues"] = list(config.get("issues", [])) + registers["issues"]
+                config.setdefault("checked", []).append("register names (" + registers["detail"].rstrip(".") + ")")
+                rank = {"skipped": 0, "passed": 1, "warnings": 2, "failed": 3}
+                if rank[registers["status"]] > rank.get(config["status"], 0):
+                    config["status"] = registers["status"]
+        detail = "; ".join(config.get("checked", [])) or config.get("detail", "")
+        self.ledger.record("config_checked", config["status"], detail, {"issues": config.get("issues", [])[:50]})
+        sections.append(render_config_report(config))
+        if any(item.get("severity") == "error" for item in static["issues"] + config.get("issues", [])):
+            sections.append("Fix the errors above, then build() again.")
+        return "\n\n".join(sections)
+
 
     # A failed build may be fixed and rebuilt this many times in one run
     # before the agent must stop and ask the user.
@@ -525,12 +623,16 @@ class Toolbox:
         return text
 
     @tool
-    def read_serial(self, seconds: int = 5) -> str:
+    def read_serial(self, seconds: int = 5, expect: str = "") -> str:
         """Read the board's live serial output for a few seconds (after flashing, to check it runs).
 
         Uses the port open in the Serial tab, or the only connected serial port.
         Opening a port usually resets Arduino/ESP boards, so startup messages
-        appear. Read-only; it never sends anything to the board."""
+        appear. Read-only; it never sends anything to the board.
+
+        expect: optional checks on the output, one per line: text that must
+        appear, /regex/, "!text" that must not appear, "text x3" for at least
+        3 times. The result says which were met."""
         import time as _time
 
         from services.serial_monitor import SerialError, list_ports, manager
@@ -564,9 +666,153 @@ class Toolbox:
             return (f"No serial output on {port} at {baud} baud in {seconds} s. Check the baud rate matches "
                     "Serial.begin / the UART init, that the firmware prints, and that TX/RX are wired to this port.")
         text = "\n".join(line["text"] for line in lines)
+        verdict = ""
+        if expect.strip():
+            from services.serial_expect import check_output, render_check
+
+            try:
+                verdict_data = check_output(text, expect)
+            except ValueError as exc:
+                return f"ERROR: {exc}"
+            verdict = "\n\n" + render_check(verdict_data)
+        if self._flashed_signature and self._flashed_signature == self.source_signature():
+            if expect.strip():
+                self.ledger.record(
+                    "serial_observed", "passed" if verdict_data["passed"] else "failed",
+                    f"{len(lines)} line(s) from {port} at {baud} baud after flashing this run's firmware; "
+                    f"{len(verdict_data['met'])} of {len(verdict_data['met']) + len(verdict_data['unmet'])} "
+                    "expected output check(s) met.",
+                    {"expect": verdict_data},
+                )
+            else:
+                self.ledger.record(
+                    "serial_observed", "passed",
+                    f"{len(lines)} line(s) from {port} at {baud} baud after flashing this run's firmware. "
+                    "Check that they show the expected behaviour.",
+                )
         if len(text) > 4000:
             text = "...\n" + text[-4000:]
-        return f"Serial output from {port} at {baud} baud ({len(lines)} lines in {seconds} s):\n{text}"
+        return f"Serial output from {port} at {baud} baud ({len(lines)} lines in {seconds} s):\n{text}{verdict}"
+
+    @tool
+    def simulate(self, seconds: float = 1.0, expect: str = "") -> str:
+        """Run this run's built firmware in the Renode simulator (no board
+        needed) and return its UART output and where the CPU ended.
+
+        seconds: simulated time to run, up to 10. expect: optional output
+        checks, as for read_serial (one per line: text, /regex/, "!text",
+        "text x3"). Builds first if the code changed. Use it after a build when
+        the firmware prints on a UART, to check it starts and runs."""
+        from services import simulation
+
+        mcu = self._target_mcu()
+        reason = simulation.availability(mcu)
+        if reason:
+            self.ledger.record("simulated", "skipped", reason)
+            return f"Simulation not available: {reason}"
+        if self.needs_build() or not getattr(self, "_firmware_path", ""):
+            report = self._run_build_and_checks()
+            if self.ledger.status("compiled") != "passed" and self.ledger.status("compiled") != "warnings":
+                return "The build failed, so there is nothing to simulate.\n\n" + report
+        result = simulation.run_firmware(self._firmware_path, mcu, seconds, cpu_hz=self._target_cpu_hz())
+        text = simulation.render_result(result)
+        verdict_data = None
+        if expect.strip() and result.status in {"passed", "failed"}:
+            from services.serial_expect import check_output, render_check
+
+            try:
+                verdict_data = check_output(result.output, expect)
+            except ValueError as exc:
+                return f"ERROR: {exc}"
+            text += "\n\n" + render_check(verdict_data)
+        if result.status in {"passed", "failed"}:
+            ok = result.status == "passed" and (verdict_data is None or verdict_data["passed"])
+            status = "passed" if ok else "failed"
+            if ok and ((result.unmodelled and not result.output) or result.limited):
+                status = "warnings"
+            detail = result.detail
+            if verdict_data is not None:
+                total = len(verdict_data["met"]) + len(verdict_data["unmet"])
+                detail += f" {len(verdict_data['met'])} of {total} expected output check(s) met."
+            self.ledger.record("simulated", status, detail, {
+                "pc": result.pc_symbol, "uart_lines": len(result.output.splitlines()),
+                "unmodelled": result.unmodelled, **({"expect": verdict_data} if verdict_data else {}),
+            })
+        else:
+            self.ledger.record("simulated", "skipped", result.detail)
+        return text
+
+    @tool
+    def inspect_firmware(self, stop_at: str = "", read: str = "", seconds: float = 0.5, target: str = "simulation") -> str:
+        """Debugger snapshot (read-only): where the CPU is, backtrace, registers,
+        locals, and values you ask for. Decodes HardFaults to the faulting line.
+
+        stop_at: a function ("HAL_UART_Init") or "file.c:42" to run to; empty =
+        stop after `seconds` of running. read: comma-separated values to read:
+        variables ("huart1.Init.BaudRate"), peripheral registers
+        ("USART1->BRR"), or memory ("0x20000000:4"). target: "simulation"
+        (Renode, no board, default) or "board" (the connected board over
+        ST-Link; asks the user first, and needs this run's firmware flashed).
+        Never writes to the target."""
+        from services import debug_probe
+
+        reads = [r.strip() for r in _re.split(r"[,\n]", read or "") if r.strip()]
+        # A bare number is not a place to stop: models sometimes pass the
+        # seconds here. Treat it as "stop after that long".
+        stop_at = str(stop_at or "").strip()
+        if _re.fullmatch(r"\d+(\.\d+)?", stop_at):
+            seconds = float(stop_at) or seconds
+            stop_at = ""
+        mcu = self._target_mcu()
+        on_board = (target or "").strip().lower() in {"board", "hardware", "device"}
+        if on_board:
+            if not self._flashed_signature or self._flashed_signature != self.source_signature():
+                return ("The board does not run this code yet: flash it first (with the user's approval), "
+                        "or use target=\"simulation\".")
+            if getattr(self, "user_confirmed_action", "") != "debug":
+                raise ConfirmActionException(
+                    action="debug",
+                    question="The agent wants to halt the board briefly to read its registers and memory "
+                             "(read-only). Allow the debugger to connect to the board?",
+                )
+            self.user_confirmed_action = ""
+            result = debug_probe.inspect_hardware(self._firmware_path, self.target_board_id or "", mcu,
+                                                  probe=self.probe or "ST-Link V2", stop_at=stop_at, read=reads)
+            return debug_probe.render(result, "board")
+        if self.needs_build() or not self._firmware_path:
+            report = self._run_build_and_checks()
+            if self.ledger.status("compiled") not in {"passed", "warnings"}:
+                return "The build failed, so there is nothing to debug.\n\n" + report
+        result = debug_probe.inspect_simulation(self._firmware_path, mcu, stop_at=stop_at,
+                                                after_seconds=seconds, read=reads)
+        if result.fault:
+            where = result.fault.get("faulting_line") or result.fault.get("faulting_function") or "unknown"
+            self.ledger.record("simulated", "failed",
+                               f"{result.fault.get('exception', 'Fault')} in simulation at {where}.",
+                               {"fault": result.fault})
+        return debug_probe.render(result, "simulation")
+
+    def _target_cpu_hz(self) -> int:
+        """The board's CPU clock (f_cpu_hz) or 0 when unknown."""
+        hz = getattr(self.device, "f_cpu_hz", None)
+        if not hz and self.target_board_id:
+            from boards.registry import registry
+
+            target = registry.get(self.target_board_id)
+            hz = getattr(target, "f_cpu_hz", None) if target else None
+        try:
+            return int(hz or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _target_mcu(self) -> str:
+        mcu = str(getattr(self.device, "mcu", "") or "")
+        if not mcu and self.target_board_id:
+            from boards.registry import registry
+
+            target = registry.get(self.target_board_id)
+            mcu = str(getattr(target, "mcu", "") or "") if target else ""
+        return mcu
 
     @tool
     def flash(self, confirmed: bool = False) -> str:
@@ -593,10 +839,110 @@ class Toolbox:
 
         result = hardware.flash_project(self.project_id, probe=self.probe)
         if result.flashed:
+            self._flashed_signature = self.source_signature()
             return f"Flash SUCCESS.\n\n{(result.output or '').strip()[-2000:]}"
         if result.reason == "no_device":
             return f"No device connected — nothing was flashed. {result.output}".strip()
         return f"Flash FAILED ({result.reason}, exit {result.returncode}).\n\n{(result.output or '').strip()[-2000:]}"
+
+    @tool
+    def lookup_register(self, query: str) -> str:
+        """Look up the project MCU's registers in its CMSIS-SVD file.
+
+        query: a peripheral ("USART1"), a register ("USART1->BRR",
+        "RCC_APB2ENR") or a bit ("USART_CR1_UE"). Returns base addresses,
+        offsets, reset values and bit fields for THIS part. Use it before
+        writing register-level code instead of recalling addresses."""
+        mcu = str(getattr(self.device, "mcu", "") or "")
+        if not mcu and self.target_board_id:
+            from boards.registry import registry
+
+            target = registry.get(self.target_board_id)
+            mcu = str(getattr(target, "mcu", "") or "") if target else ""
+        if not mcu:
+            return "No board is selected for this project, so there is no register file to look in."
+        from boards.registers import lookup
+
+        return lookup(mcu, query)
+
+    @tool
+    def remember(self, text: str, kind: str = "decision") -> str:
+        """Save a short note about this project for future sessions.
+
+        kind: decision (a choice made, e.g. "Debug UART is USART2 on PA2/PA3"),
+        issue (a known problem not yet fixed), fact (something learned about
+        the hardware), or preference (how the user wants things done).
+        Save only things that will matter later; one fact per call."""
+        if not self.project_id:
+            return "No project is open, so there is nowhere to save this."
+        from agent import memory
+
+        try:
+            entry = memory.add(str(self.project_id), kind, text, source="agent", run_id=self.ledger.run_id)
+        except ValueError as exc:
+            return f"ERROR: {exc}"
+        return f"Saved to project memory as {entry['kind']} [{entry['id']}]."
+
+    @tool
+    def recall(self, query: str = "") -> str:
+        """Search this project's memory (decisions, issues, facts, preferences
+        saved in earlier sessions). Empty query lists everything active."""
+        if not self.project_id:
+            return "No project is open."
+        from agent import memory
+
+        found = memory.search(str(self.project_id), query, include_resolved=bool(query))
+        if not found:
+            return "Nothing in project memory" + (f" about '{query}'." if query else " yet.")
+        return memory.render(found[:40])
+
+    @tool
+    def resolve_memory(self, memory_id: str) -> str:
+        """Mark a project-memory entry as resolved (an issue that is now fixed,
+        or a decision that no longer applies)."""
+        if not self.project_id:
+            return "No project is open."
+        from agent import memory
+
+        entry = memory.update(str(self.project_id), memory_id.strip(" []"), status="resolved")
+        return f"Marked [{entry['id']}] resolved." if entry else f"No memory entry [{memory_id}]."
+
+    @tool
+    def find_symbol(self, name: str) -> str:
+        """Find where a function, macro, type or global is defined in this
+        project's code, with its signature and every place it is used.
+
+        name: an exact name ("app_init") or part of one ("uart_"). Use it
+        before editing code that other files depend on."""
+        from agent.code_index import index_for
+
+        return index_for(self.files).describe_symbol(name)
+
+    @tool
+    def search_code(self, query: str) -> str:
+        """Find the project's code by what it does, when you don't know the
+        name: "where is the button debounced", "UART receive interrupt".
+        Returns the best-matching functions with their lines. For an exact
+        name use find_symbol instead."""
+        from agent import code_search
+
+        return code_search.render(code_search.search(self.files, query), query)
+
+    @tool
+    def file_outline(self, path: str) -> str:
+        """List one source file's top-level functions, types, macros and
+        globals with line numbers, so you can view_file just the part you need."""
+        from agent.code_index import index_for
+
+        return index_for(self.files).describe_outline(path)
+
+    @tool
+    def project_map(self) -> str:
+        """A compact map of the project's code: each source file with the
+        functions, declarations and types it holds."""
+        from agent.code_index import index_for
+
+        return index_for(self.files).project_map()
 
     @tool
     def generate_hal(self, board: str, peripherals: str) -> str:

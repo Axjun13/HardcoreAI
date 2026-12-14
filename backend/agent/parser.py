@@ -55,7 +55,7 @@ def _tokenize(args_str: str) -> list[Any]:
     tokens: list[Any] = []
     i, n = 0, len(args_str)
     while i < n:
-        while i < n and args_str[i] in " \t,":
+        while i < n and args_str[i] in " \t\r\n,":
             i += 1
         if i >= n:
             break
@@ -84,7 +84,10 @@ def _tokenize(args_str: str) -> list[Any]:
                         parts.append("\\")
                         parts.append(args_str[i+1])
                     else:
-                        parts.append(_ESCAPES.get(args_str[i + 1], args_str[i + 1]))
+                        nxt = args_str[i + 1]
+                        # Known escapes and \" \\ are decoded; anything else
+                        # keeps its backslash, so regexes like \d survive.
+                        parts.append(_ESCAPES.get(nxt, nxt if nxt in '"\\' else "\\" + nxt))
                     i += 2
                 else:
                     parts.append(args_str[i])
@@ -315,38 +318,26 @@ def parse_call(
     # Find the matching closing parenthesis for the call
     open_idx = call_str_raw.find("(")
     if open_idx != -1:
-        depth = 0
-        end_idx = -1
-        in_quote = False
-        is_triple = False
-        i = open_idx
-        n = len(call_str_raw)
-        while i < n:
-            ch = call_str_raw[i]
-            if ch == '"':
-                if i + 2 < n and call_str_raw[i+1] == '"' and call_str_raw[i+2] == '"':
-                    is_triple = not is_triple
-                    i += 2
-                elif not is_triple:
-                    in_quote = not in_quote
-            elif ch == "\\" and (in_quote or is_triple):
-                i += 1
-            elif not in_quote and not is_triple:
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        end_idx = i
-                        break
-            i += 1
-
-        if end_idx != -1:
+        end_idx, _quote_open = _match_paren(call_str_raw, open_idx)
+        if end_idx == -1 and call_match:
+            # The call runs past the CALL line: a quoted argument over several
+            # lines (simulate(2, "BOOT ok\ntick x3")) or one argument per
+            # line. Follow it, but never into a code block, and not far.
+            rest = raw[call_idx:]
+            prefix = len(rest) - len(rest[4:].lstrip(":= "))
+            multi = rest[prefix:]
+            multi_end, _ = _match_paren(multi, multi.find("("))
+            if multi_end != -1 and multi_end < 4000 and "```" not in multi[:multi_end]:
+                call_str = multi[:multi_end + 1]
+                after = raw[call_idx + prefix + multi_end + 1:]
+                body = after[after.find("\n") + 1:].strip() if "\n" in after else ""
+                end_idx = -2  # handled
+        if end_idx >= 0:
             call_str = call_str_raw[:end_idx + 1]
             # Body is the fenced code block that follows the CALL line,
             # not anything trailing on the same line after the closing paren.
             body = raw[raw.find("\n", call_idx) + 1:].strip() if "\n" in raw[call_idx:] else ""
-        else:
+        elif end_idx == -1:
             call_str = call_str_raw
             body = ""
     else:
@@ -361,6 +352,37 @@ def parse_call(
     name, kwargs = _parse_one(call_str, specs_by_name)
 
     return thought, name, kwargs, body
+
+def _match_paren(text: str, open_idx: int) -> tuple[int, bool]:
+    """Index of the ')' closing the '(' at *open_idx* (-1 if none), and
+    whether a quoted string was still open where the text ended."""
+    if open_idx < 0:
+        return -1, False
+    depth = 0
+    in_quote = False
+    is_triple = False
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            if i + 2 < n and text[i+1] == '"' and text[i+2] == '"':
+                is_triple = not is_triple
+                i += 2
+            elif not is_triple:
+                in_quote = not in_quote
+        elif ch == "\\" and (in_quote or is_triple):
+            i += 1
+        elif not in_quote and not is_triple:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i, False
+        i += 1
+    return -1, in_quote or is_triple
+
 
 def _parse_one(
     call_str: str, specs_by_name: dict[str, ToolSpec]
@@ -498,6 +520,52 @@ def _low_context_message(status: dict[str, Any]) -> str:
     return f"{percent}% context left. Please use another session."
 
 
+_FENCE = re.compile(r"```([\w+#-]*)[^\n]*\n(.*?)```", re.S)
+_PATH_NEAR = re.compile(
+    r"((?:src|include|lib|test|data)/[\w./-]+\.\w+|platformio\.ini|[\w-]+\.(?:c|h|cpp|hpp|ino))\b")
+_PATH_COMMENT = re.compile(r"^\s*(?://|#|/\*|;)\s*(?:file(?:name)?\s*:\s*)?([\w./-]+\.(?:c|h|cpp|hpp|ino|ini|txt|md))\b",
+                           re.I)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def code_block_intent(raw: str, files: dict, tools: set[str]) -> tuple[str, str, str]:
+    """What a reply with code fences but no CALL meant.
+
+    ("final", "", "") quotes code that is already in the project (an
+    explanation); ("write", path, fenced) is one whole file whose path the
+    reply names; ("nudge", "", fenced) is anything else.
+    """
+    blocks = list(_FENCE.finditer(raw))
+    if not blocks:
+        return "final", "", ""
+    contents = [_squash(str((meta or {}).get("content", ""))) for meta in (files or {}).values()]
+    if all(any(_squash(b.group(2)) in c for c in contents) for b in blocks):
+        return "final", "", ""  # quoting code that is already saved: an explanation
+    first = blocks[0]
+    fenced = f"```{first.group(1)}\n{first.group(2)}```"
+    if len(blocks) != 1 or "write_file" not in tools:
+        return "nudge", "", fenced
+    code = first.group(2)
+    path = ""
+    comment = _PATH_COMMENT.match(code.splitlines()[0] if code.strip() else "")
+    if comment:
+        path = comment.group(1)
+    else:
+        before = raw[max(0, first.start() - 240):first.start()]
+        near = _PATH_NEAR.findall(before)
+        path = near[-1] if near else ""
+    if not path:
+        return "nudge", "", fenced
+    if "/" not in path and path.endswith((".c", ".h", ".cpp", ".hpp")):
+        path = "src/" + path
+    existing = str(((files or {}).get(path) or {}).get("content", ""))
+    whole = len(code.strip()) >= 0.6 * len(existing.strip()) if existing else len(code.strip()) > 40
+    return ("write", path, fenced) if whole else ("nudge", "", fenced)
+
+
 def _strip_code_fence(body: str) -> str:
     """Drop a leading ```lang fence and trailing ``` from a code body, if present.
 
@@ -532,6 +600,10 @@ class AgentTrace:
     context_manifest: dict[str, list[str]] = field(default_factory=dict)
     # Set when the run paused on a build/flash approval prompt ("build" | "flash").
     confirm_action: str = ""
+    # Verification report for the code this run changed (agent/verification.py).
+    verification: dict[str, Any] = field(default_factory=dict)
+    # Router decision for this run (agent/router.py).
+    route: dict[str, Any] = field(default_factory=dict)
 
     def log_think_call(self, step: int, thought: str, name: str, kwargs: dict, result: str) -> None:
         self.steps.append(
@@ -619,6 +691,8 @@ async def run_phase(
             confirmed_action = "flash"
         elif "allow the build to run" in prior_assistant:
             confirmed_action = "build"
+        elif "allow the debugger to connect" in prior_assistant:
+            confirmed_action = "debug"
     toolbox.user_confirmed_action = confirmed_action
         
     trace = AgentTrace(phase=phase)
@@ -627,6 +701,7 @@ async def run_phase(
     gateway_quota: dict[str, Any] = {}
     step = 0
     retry_count = 0
+    pending_block = ""  # a code block sent without a CALL, kept for a bare write_file
     # Firmware generation can require several edits, build fixes, and tool
     # inspections.  These are server safety defaults, not a short interactive
     # deadline; deployments may still set stricter values through the env.
@@ -859,19 +934,24 @@ async def run_phase(
             # src/main.c, which let ordinary explanatory prose overwrite the file.
             # Instead, nudge the model to use a real tool call and keep the file
             # untouched. The model's prose is still shown as the final answer.
-            if trace.phase == "coding":
-                import re
-                if re.search(r"```[a-zA-Z]*\n.*?```", raw, flags=re.DOTALL):
+            if trace.phase == "coding" and "```" in raw:
+                intent, path, block = code_block_intent(raw, toolbox.files, set(specs_by_name))
+                if intent == "write":
+                    # The model named the file: treat the block as that file's
+                    # write_file proposal (still shown as a diff for approval).
+                    await emit({"type": "info", "step": step,
+                                "message": f"Code block for {path} treated as write_file (no CALL line)."})
+                    parsed = ("", "write_file", {"path": path}, block)
+                elif intent == "nudge":
+                    pending_block = block
                     trace.log_think_call(step, "", "parse_error", {}, "ERROR: A code block alone does not write a file.")
                     await emit({"type": "error", "step": step, "message": "Code block ignored — no write_file call."})
                     messages.append({"role": "assistant", "content": raw})
                     messages.append({"role": "user", "content": (
-                        "TOOL RESULT: I did not save that code. A bare ``` code block is never written to a file. "
-                        "To create or replace a file you MUST emit an explicit tool call, e.g.:\n"
-                        "THINK: writing the firmware\n"
+                        "TOOL RESULT: I did not save that code: a bare ``` code block is never written to a file. "
+                        "If you meant to save it, reply with ONLY the call line, without repeating the code, e.g.\n"
                         'CALL write_file("src/main.c")\n'
-                        "```c\n...code...\n```\n"
-                        "Re-send your code that way if you intended to save it."
+                        "and I will save the code block you just sent. If it was only an example, give your final answer."
                     )})
                     step += 1
                     continue
@@ -895,6 +975,10 @@ async def run_phase(
         thought, name, kwargs, body = parsed
         retry_count = 0
         spec = specs_by_name[name]
+        if name == "write_file" and pending_block and "```" not in (body or ""):
+            # Answer to the "reply with only the call line" nudge: use the block sent before.
+            body = pending_block
+        pending_block = ""
 
         # Stream the reasoning and the call itself before executing the tool, so
         # the panel can show italic thinking + a function-call card live.

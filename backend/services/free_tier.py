@@ -1,8 +1,16 @@
 """Server-owned Free-tier entitlements, limits, and experiment events."""
 from __future__ import annotations
 
-from sqlalchemy import text
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+from uuid import UUID
 
+from sqlalchemy import func, text
+from sqlmodel import select
+
+from core.config import IS_SQLITE, now_utc
+from db.models import AIUsageRow, ProductEventRow, UserProfileRow
 from db.session import db_session
 
 FREE_PROJECT_LIMIT = 2
@@ -14,20 +22,86 @@ FREE_RESEARCH_PROMPT_ALLOWANCE = 8
 DAILY_ACTION_MODE_TOKEN_LIMIT = 500_000
 
 
+_LOCAL_LOCKS: dict[str, threading.Lock] = {}
+_LOCAL_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def user_lock(session, user_id: str, purpose: str):
+    """Serialize a check-then-write per user.
+
+    Postgres: a transaction-scoped advisory lock (several backends may share the
+    database). SQLite: a process lock — the desktop backend is the only writer.
+    """
+    key = f"{user_id}:{purpose}"
+    if IS_SQLITE:
+        with _LOCAL_LOCKS_GUARD:
+            lock = _LOCAL_LOCKS.setdefault(key, threading.Lock())
+        with lock:
+            yield
+        return
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"), {"lock_key": key})
+    yield
+
+
+def get_profile(session, user_id: str) -> UserProfileRow | None:
+    try:
+        return session.get(UserProfileRow, UUID(str(user_id)))
+    except ValueError:
+        return None
+
+
+def upsert_profile(user_id: str, *, keep_existing: tuple[str, ...] = (), **fields) -> UserProfileRow:
+    """Insert or update one user's profile row.
+
+    Fields named in ``keep_existing`` are only written when the stored value is
+    empty (e.g. the first time a prompt was shown).
+    """
+    with db_session() as session:
+        row = get_profile(session, user_id)
+        if row is None:
+            row = UserProfileRow(user_id=UUID(str(user_id)))
+            session.add(row)
+        for name, value in fields.items():
+            if name in keep_existing and getattr(row, name) is not None:
+                continue
+            setattr(row, name, value)
+        row.updated_at = now_utc()
+        session.commit()
+        session.refresh(row)
+        return row
+
+
 def is_premium(user_id: str) -> bool:
     with db_session() as session:
-        return bool(session.execute(text("SELECT COALESCE(premium_unlocked, false) FROM public.user_profiles WHERE user_id=:id"), {"id": user_id}).scalar())
+        row = get_profile(session, user_id)
+        return bool(row and row.premium_unlocked)
+
+
+def project_limit_unlocked(session, user_id: str) -> bool:
+    row = get_profile(session, user_id)
+    return bool(row and (row.project_limit_unlocked or row.premium_unlocked))
 
 
 def record_event(user_id: str, event_type: str, project_id: str | None = None, metadata: dict | None = None) -> None:
     """Persist product funnel events without adding personal data."""
+    try:
+        uid = UUID(str(user_id))
+    except ValueError:
+        return
     with db_session() as session:
-        session.execute(text("""INSERT INTO public.product_events (user_id, project_id, event_type, metadata)
-            VALUES (:user_id, CAST(:project_id AS bigint), :event_type, CAST(:metadata AS jsonb))"""), {
-            "user_id": user_id, "project_id": project_id if project_id and str(project_id).isdigit() else None,
-            "event_type": event_type, "metadata": __import__('json').dumps(metadata or {}),
-        })
+        session.add(ProductEventRow(
+            user_id=uid,
+            project_id=int(project_id) if project_id and str(project_id).isdigit() else None,
+            event_type=event_type,
+            event_metadata=metadata or {},
+        ))
         session.commit()
+
+
+def _utc_day_start() -> datetime:
+    now = now_utc()
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def action_allowance(
@@ -43,26 +117,19 @@ def action_allowance(
     included in the check, so a request cannot knowingly overrun the limit.
     """
     with db_session() as session:
-        profile = session.execute(
-            text("""SELECT COALESCE(premium_unlocked, false) AS premium,
-                      willingness_answered_at
-                   FROM public.user_profiles WHERE user_id=:id"""),
-            {"id": user_id},
-        ).mappings().first()
-        premium = bool(profile and profile["premium"])
-        willingness_answered = bool(profile and profile["willingness_answered_at"])
+        profile = get_profile(session, user_id)
+        premium = bool(profile and profile.premium_unlocked)
+        willingness_answered = bool(profile and profile.willingness_answered_at)
         if premium:
             return {"premium": True, "limit": None, "used": 0, "remaining": None, "willingness_answered": willingness_answered}
-        # Keep the whole label in one bound value.  SQLAlchemy parses
-        # ``:action`` even when it appears inside a quoted SQL literal, which
-        # previously made every Action-mode request fail before the LLM ran.
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-            {"lock_key": f"{user_id}:action-quota"},
-        )
-        used = int(session.execute(text("""SELECT COALESCE(sum(total_tokens), 0) FROM public.ai_usage
-            WHERE user_id=:id AND request_type='agent'
-              AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"""), {"id": user_id}).scalar() or 0)
+        with user_lock(session, user_id, "action-quota"):
+            used = int(session.exec(
+                select(func.coalesce(func.sum(AIUsageRow.total_tokens), 0)).where(
+                    AIUsageRow.user_id == UUID(str(user_id)),
+                    AIUsageRow.request_type == "agent",
+                    AIUsageRow.created_at >= _utc_day_start(),
+                )
+            ).one() or 0)
         remaining = max(0, DAILY_ACTION_MODE_TOKEN_LIMIT - used)
         exhausted = used >= DAILY_ACTION_MODE_TOKEN_LIMIT or requested_tokens > remaining
         if exhausted and enforce:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+import re
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -73,6 +75,7 @@ from services.free_tier import (
     FREE_RESEARCH_PROMPT_ALLOWANCE,
     is_premium,
     record_event,
+    upsert_profile,
 )
 
 router = APIRouter(prefix="/api/projects/{project_id}/research", tags=["Research"])
@@ -470,13 +473,9 @@ def save_research_willingness_response(
     """Record the single conversion answer and release this project's prompt gate."""
     with db_session(user_id) as session:
         get_project_or_404(session, project_id, user_id)
-        session.execute(text("""INSERT INTO public.user_profiles
-            (user_id, willing_to_pay, willingness_prompted_at, willingness_answered_at, updated_at)
-            VALUES (:id, :answer, now(), now(), now())
-            ON CONFLICT (user_id) DO UPDATE SET willing_to_pay=EXCLUDED.willing_to_pay,
-              willingness_answered_at=now(), updated_at=now()"""),
-            {"id": user_id, "answer": payload.willing_to_pay})
-        session.commit()
+    now = now_utc()
+    upsert_profile(user_id, keep_existing=("willingness_prompted_at",), willing_to_pay=payload.willing_to_pay,
+                   willingness_prompted_at=now, willingness_answered_at=now)
     state = load_research_state(project_id)
     _clear_checkpoint_for_premium(state, user_id, project_id)
     if not is_premium(user_id):
@@ -638,6 +637,43 @@ def _research_sse(event: dict[str, Any]) -> str:
     return f"data: {json.dumps(event)}\n\n"
 
 
+_DATASHEET_WORDS = re.compile(
+    r"\b(pins?|pinout|datasheet|register|remap|alternate function|AF\d+|GPIO|max(imum)? (clock|frequency|current|voltage)|"
+    r"flash wait|baud|DMA channel|IRQ|interrupt vector|errata|reference manual)\b", re.I)
+
+
+async def _cited_datasheet_answer(project, project_id: str, user_id: str, state: dict[str, Any],
+                                  payload, history: list[dict]) -> str:
+    """The question workflow's cited answer when *payload.idea* is a datasheet
+    fact question about the project's board and the project has sources for
+    it; '' otherwise (the research conversation answers)."""
+    from agent.router import peripherals_in, route_by_rules
+
+    question = (payload.idea or "").strip()
+    board = registry.get(project.board_id) if getattr(project, "board_id", None) else None
+    if board is None or not question:
+        return ""
+    route = route_by_rules(question)
+    if route is None or route.intent != "question":
+        return ""
+    if not (peripherals_in(question) or _DATASHEET_WORDS.search(question)):
+        return ""  # a design question ("which sensor?"), not a datasheet fact
+    try:
+        from agent.context import build_engineering_context
+        from agent.workflows.question import run_question_workflow
+
+        ctx = build_engineering_context(project_id=project_id, project_name=getattr(project, "name", ""),
+                                        device=board, research_state=state, provider=payload.provider or "",
+                                        user_id=user_id)
+        complete = functools.partial(llm.complete, payload.provider or "deepseek", mode="research",
+                                     project_id=project_id)
+        trace = await run_question_workflow(problem=question, ctx=ctx, complete_fn=complete,
+                                            messages=[m for m in history if m.get("role") in {"user", "assistant"}])
+    except Exception:  # noqa: BLE001 — fall back to the research conversation
+        return ""
+    return (trace.final or "").strip() if trace is not None else ""
+
+
 @router.post("/ideate/stream")
 async def ideate_stream(
     project_id: str,
@@ -689,6 +725,24 @@ async def ideate_stream(
             else "Comparing the component tradeoffs"
         )
         yield _research_sse({"type": "status", "text": status})
+
+        # A datasheet fact question about the project's board is answered from
+        # the project's documents with checked [S#] citations, not by the
+        # research conversation (which cites nothing).
+        cited = await _cited_datasheet_answer(project, project_id, user_id, state, payload, prior_messages)
+        if cited:
+            yield _research_sse({"type": "delta", "text": cited})
+            context["messages"] = prior_messages + [
+                {"role": "user", "content": payload.idea},
+                {"role": "assistant", "content": cited},
+            ]
+            context["updated_at"] = datetime.now(timezone.utc).isoformat()
+            path = save_research_state(project_id, state)
+            yield _research_sse({"type": "done", "state": normalize_research_state(state), "context": context,
+                                 "path": str(path), "degraded": False,
+                                 "free_research_checkpoint": checkpoint_reached})
+            return
+
         if stage == "ideation":
             evaluation = await evaluate_idea_understanding(
                 conversation="\n".join(

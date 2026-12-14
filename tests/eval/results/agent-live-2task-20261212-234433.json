@@ -1,0 +1,69 @@
+{
+  "provider": "cloud",
+  "results": [
+    {
+      "id": "blink_pc13",
+      "kind": "firmware",
+      "status": "completed",
+      "route": "firmware",
+      "files": [
+        "src/hal/gpio_init.c",
+        "src/hal/gpio_init.h",
+        "src/hal/main_init.c",
+        "src/hal/main_init.h",
+        "src/hal/rcc_init.c",
+        "src/hal/rcc_init.h",
+        "src/main.c"
+      ],
+      "compiled": "passed",
+      "first_build_ok": true,
+      "build_attempts": 1,
+      "static_errors": 0,
+      "config_errors": 0,
+      "invented_symbols": [],
+      "false_claim_corrected": false,
+      "verified_level": "config_checked",
+      "tokens": 82257,
+      "seconds": 50.9
+    },
+    {
+      "id": "q_usart1_pins",
+      "kind": "question",
+      "answered": true,
+      "cited": false,
+      "facts_found": [
+        "PA9",
+        "PA10"
+      ],
+      "facts_missing": [],
+      "unverified_values": [
+        "USART1_RX",
+        "USART1_TX"
+      ],
+      "invalid_citations": [],
+      "seconds": 6.2
+    }
+  ],
+  "summary": {
+    "firmware": {
+      "tasks": 1,
+      "errors": 0,
+      "compile_pass_rate": 1.0,
+      "first_build_pass_rate": 1.0,
+      "mean_build_attempts": 1.0,
+      "tasks_with_invented_symbols": 0,
+      "static_errors": 0,
+      "config_errors": 0,
+      "false_claims_corrected": 0,
+      "asked_user": 0
+    },
+    "questions": {
+      "tasks": 1,
+      "answered_from_sources": 1,
+      "cited_rate": 0.0,
+      "fact_recall": 1.0,
+      "answers_with_unverified_values": 1,
+      "invalid_citations": 0
+    }
+  }
+}

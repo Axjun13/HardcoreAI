@@ -2,10 +2,19 @@
 from __future__ import annotations
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import text
+from core.config import IS_SQLITE
 from core.security import get_current_admin
 from db.session import db_session
 
-router = APIRouter(prefix="/api/admin", tags=["Admin"])
+
+def _cloud_database_only() -> None:
+    """The admin reports read every account (auth.users); a desktop install's
+    local database holds only its own user, so they are not offered there."""
+    if IS_SQLITE:
+        raise HTTPException(status_code=404, detail="The admin dashboard is only available on the cloud deployment.")
+
+
+router = APIRouter(prefix="/api/admin", tags=["Admin"], dependencies=[Depends(_cloud_database_only)])
 
 USER_COLUMNS = """u.id::text AS id, u.email, u.created_at, u.last_sign_in_at,
   COALESCE(u.raw_user_meta_data->>'full_name', u.raw_user_meta_data->>'name', split_part(u.email, '@', 1)) AS name,

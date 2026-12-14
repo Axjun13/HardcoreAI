@@ -1,0 +1,484 @@
+{
+  "label": "s3-hybrid+jina-reranker-v1-tiny-en",
+  "mode": "hybrid+jina-reranker-v1-tiny-en",
+  "timestamp": "2026-12-12T15:14:09+00:00",
+  "gold_set": "stm32f1_gold.json",
+  "engine": {
+    "embed_model": "BAAI/bge-small-en-v1.5",
+    "chunk_size": 512,
+    "chunk_overlap": 64,
+    "k": 10,
+    "reranker": "jinaai/jina-reranker-v1-tiny-en",
+    "pdf_parser": "structured"
+  },
+  "index": {
+    "chunks": 343,
+    "ingest_seconds": 301.2,
+    "size_mb": 9.65
+  },
+  "latency_ms": {
+    "p50": 4566.1,
+    "p95": 5265.0
+  },
+  "peak_memory_mb": 3232.7,
+  "overall": {
+    "questions": 36,
+    "recall@1": 0.639,
+    "recall@3": 0.917,
+    "recall@5": 0.972,
+    "recall@10": 1.0,
+    "mrr@10": 0.791
+  },
+  "by_kind": {
+    "concept": {
+      "questions": 21,
+      "recall@1": 0.619,
+      "recall@3": 0.905,
+      "recall@5": 0.952,
+      "recall@10": 1.0,
+      "mrr@10": 0.781
+    },
+    "identifier": {
+      "questions": 15,
+      "recall@1": 0.667,
+      "recall@3": 0.933,
+      "recall@5": 1.0,
+      "recall@10": 1.0,
+      "mrr@10": 0.806
+    }
+  },
+  "per_question": [
+    {
+      "id": "f1-001",
+      "kind": "concept",
+      "rank": 2,
+      "top_pages": [
+        41,
+        1,
+        43,
+        15,
+        11
+      ]
+    },
+    {
+      "id": "f1-002",
+      "kind": "concept",
+      "rank": 7,
+      "top_pages": [
+        43,
+        13,
+        42,
+        14,
+        41
+      ]
+    },
+    {
+      "id": "f1-003",
+      "kind": "concept",
+      "rank": 4,
+      "top_pages": [
+        13,
+        43,
+        56,
+        1,
+        41
+      ]
+    },
+    {
+      "id": "f1-004",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        52,
+        5,
+        111,
+        53,
+        52
+      ]
+    },
+    {
+      "id": "f1-005",
+      "kind": "concept",
+      "rank": 2,
+      "top_pages": [
+        18,
+        12,
+        1,
+        17,
+        44
+      ]
+    },
+    {
+      "id": "f1-006",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        12,
+        12,
+        56,
+        41,
+        43
+      ]
+    },
+    {
+      "id": "f1-007",
+      "kind": "concept",
+      "rank": 2,
+      "top_pages": [
+        19,
+        12,
+        12,
+        16,
+        5
+      ]
+    },
+    {
+      "id": "f1-008",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        12,
+        50,
+        20,
+        50,
+        38
+      ]
+    },
+    {
+      "id": "f1-009",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        15,
+        16,
+        1,
+        5,
+        32
+      ]
+    },
+    {
+      "id": "f1-010",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        15,
+        14,
+        16,
+        16,
+        1
+      ]
+    },
+    {
+      "id": "f1-011",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        16,
+        16,
+        7,
+        7,
+        45
+      ]
+    },
+    {
+      "id": "f1-012",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        16,
+        39,
+        39,
+        39,
+        2
+      ]
+    },
+    {
+      "id": "f1-013",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        17,
+        49,
+        1,
+        49,
+        17
+      ]
+    },
+    {
+      "id": "f1-014",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        17,
+        1,
+        36,
+        33,
+        2
+      ]
+    },
+    {
+      "id": "f1-015",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        20,
+        1,
+        17,
+        10,
+        50
+      ]
+    },
+    {
+      "id": "f1-016",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        20,
+        50,
+        15,
+        11,
+        12
+      ]
+    },
+    {
+      "id": "f1-017",
+      "kind": "concept",
+      "rank": 2,
+      "top_pages": [
+        9,
+        10,
+        104,
+        2,
+        38
+      ]
+    },
+    {
+      "id": "f1-018",
+      "kind": "concept",
+      "rank": 2,
+      "top_pages": [
+        59,
+        37,
+        59,
+        64,
+        3
+      ]
+    },
+    {
+      "id": "f1-019",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        9,
+        25,
+        23,
+        87,
+        93
+      ]
+    },
+    {
+      "id": "f1-020",
+      "kind": "concept",
+      "rank": 1,
+      "top_pages": [
+        44,
+        46,
+        44,
+        48,
+        43
+      ]
+    },
+    {
+      "id": "f1-021",
+      "kind": "concept",
+      "rank": 2,
+      "top_pages": [
+        64,
+        33,
+        26,
+        22,
+        26
+      ]
+    },
+    {
+      "id": "f1-022",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        31,
+        32,
+        31,
+        32,
+        29
+      ]
+    },
+    {
+      "id": "f1-023",
+      "kind": "identifier",
+      "rank": 2,
+      "top_pages": [
+        32,
+        31,
+        29,
+        32,
+        32
+      ]
+    },
+    {
+      "id": "f1-024",
+      "kind": "identifier",
+      "rank": 3,
+      "top_pages": [
+        31,
+        33,
+        32,
+        30,
+        31
+      ]
+    },
+    {
+      "id": "f1-025",
+      "kind": "identifier",
+      "rank": 2,
+      "top_pages": [
+        11,
+        32,
+        20,
+        31,
+        30
+      ]
+    },
+    {
+      "id": "f1-026",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        33,
+        32,
+        32,
+        7,
+        28
+      ]
+    },
+    {
+      "id": "f1-027",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        29,
+        30,
+        32,
+        32,
+        30
+      ]
+    },
+    {
+      "id": "f1-028",
+      "kind": "identifier",
+      "rank": 4,
+      "top_pages": [
+        31,
+        30,
+        32,
+        29,
+        30
+      ]
+    },
+    {
+      "id": "f1-029",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        30,
+        68,
+        32,
+        30,
+        28
+      ]
+    },
+    {
+      "id": "f1-030",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        30,
+        29,
+        32,
+        32,
+        30
+      ]
+    },
+    {
+      "id": "f1-031",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        32,
+        33,
+        31,
+        31,
+        30
+      ]
+    },
+    {
+      "id": "f1-032",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        34,
+        2,
+        34,
+        34,
+        33
+      ]
+    },
+    {
+      "id": "f1-033",
+      "kind": "identifier",
+      "rank": 2,
+      "top_pages": [
+        7,
+        34,
+        34,
+        2,
+        5
+      ]
+    },
+    {
+      "id": "f1-034",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        32,
+        32,
+        31,
+        11,
+        30
+      ]
+    },
+    {
+      "id": "f1-035",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        40,
+        78,
+        74,
+        78,
+        74
+      ]
+    },
+    {
+      "id": "f1-036",
+      "kind": "identifier",
+      "rank": 1,
+      "top_pages": [
+        28,
+        24,
+        26,
+        98,
+        26
+      ]
+    }
+  ]
+}

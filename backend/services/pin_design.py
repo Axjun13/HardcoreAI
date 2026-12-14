@@ -264,7 +264,11 @@ def classify_pin(pin: dict[str, Any], protocols: list[str]) -> tuple[str, str]:
 
 def parse_voltage_range(text: Any) -> tuple[float, float] | None:
     """Pull (min, max) volts from text like '1.71 V to 3.6 V' or '5V'."""
-    values = [float(v) for v in re.findall(r"(\d+(?:\.\d+)?)\s*(?:V\b|VDC|V\s|V$)", str(text or "").upper())]
+    upper = str(text or "").upper()
+    values = [float(v) for v in re.findall(r"(\d+(?:\.\d+)?)\s*(?:V\b|VDC|V\s|V$)", upper)]
+    # A range with one unit at the end: "3.3-6V", "2.7 to 5.5 V", "3.3~5V".
+    for low, high in re.findall(r"(\d+(?:\.\d+)?)\s*(?:-|–|~|TO)\s*(\d+(?:\.\d+)?)\s*V", upper):
+        values += [float(low), float(high)]
     values = [v for v in values if 0.9 <= v <= 40]
     if not values:
         return None
@@ -408,8 +412,42 @@ def _software_serial_ok(board: dict[str, Any]) -> bool:
         "uno", "nanoatmega328", "leonardo", "micro", "megaatmega2560"}
 
 
+# Parts that are in the bill of materials but are not wired to the board's
+# GPIO: the board itself (its own pins are not "part pins"), other dev boards,
+# programmers/debuggers (they use the dedicated debug header) and cables.
+_TOOL_PART = re.compile(
+    r"\b(st-?link|j-?link|programmer|debugger|in-circuit|usbasp|avr-?isp|cmsis-?dap|black ?magic probe|"
+    r"usb[\w .-]*cable|cable|jumper wires?|breadboard)\b", re.I)
+_DEV_BOARD = re.compile(
+    r"\b(blue ?pill|black ?pill|nucleo|discovery|arduino (uno|nano|mega|leonardo|micro)|esp32[\w-]*dev(kit)?|"
+    r"devkit|dev board|development board|raspberry pi pico)\b", re.I)
+
+
+def _norm(text: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
+
+
+def off_board_reason(part: dict[str, Any], board: dict[str, Any]) -> str:
+    """Why *part* gets no GPIO pins ("" when it is a normal peripheral)."""
+    name = str(part.get("name") or part.get("component_id") or "")
+    board_names = {_norm(board.get(key)) for key in ("id", "name", "display_name", "board_id") if board.get(key)}
+    part_keys = {_norm(name), _norm(part.get("component_id"))} - {""}
+    if part_keys & board_names or any(b and b in k for b in board_names for k in part_keys if len(b) >= 6):
+        return "board"
+    if _TOOL_PART.search(name):
+        return "tool"
+    if _DEV_BOARD.search(name):
+        return "board"
+    return ""
+
+
+def wired_parts(board: dict[str, Any], verifications: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [part for part in verifications if not off_board_reason(part, board)]
+
+
 def design_pin_assignments(board: dict[str, Any], verifications: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Assign every part pin to a board pin without reusing a pin."""
+    verifications = wired_parts(board, verifications)
     mapping = board_map(board) or _generic_map(board)
     source = (mapping or {}).get("source", "unavailable")
     status_ok = "resolved" if source in {"curated_board_map", "verified_signal_metadata"} else "provisional"
@@ -540,6 +578,14 @@ def check_design(board: dict[str, Any], verifications: list[dict[str, Any]], ass
     def issue(severity, code, message, pins=(), components=()):
         issues.append({"severity": severity, "code": code, "message": message,
                        "pins": sorted(set(pins)), "components": sorted(set(c for c in components if c))})
+
+    for part in verifications:
+        if off_board_reason(part, board) == "tool" \
+                and not re.search(r"cable|wire|breadboard", str(part.get("name") or ""), re.I):
+            issue("info", "debug_header",
+                  f"{part.get('name')} connects to the board's programming/debug header "
+                  "(SWD on STM32, ISP on AVR), not to GPIO pins.", [], [str(part.get("name"))])
+    verifications = wired_parts(board, verifications)
 
     by_pin: dict[str, list[dict[str, Any]]] = {}
     for item in assignments:

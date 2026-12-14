@@ -1,0 +1,73 @@
+2026-12-12 20:37:12,634 - INFO - HTTP Request: GET https://huggingface.co/api/models/Xenova/ms-marco-MiniLM-L-6-v2 "HTTP/1.1 200 OK"
+2026-12-12 20:37:12,870 - INFO - HTTP Request: GET https://huggingface.co/api/models/Xenova/ms-marco-MiniLM-L-6-v2/tree/a09144355adeed5f58c8ed011d209bf8ee5a1fec?recursive=false&expand=false "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,101 - INFO - HTTP Request: GET https://huggingface.co/api/models/Xenova/ms-marco-MiniLM-L-6-v2/revision/main "HTTP/1.1 200 OK"
+Gold set OK: 36 questions match their expected pages.
+Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]2026-12-12 20:37:13,348 - INFO - HTTP Request: HEAD https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/config.json "HTTP/1.1 307 Temporary Redirect"
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-12 20:37:13,350 - WARNING - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-12 20:37:13,362 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/config.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,372 - INFO - HTTP Request: HEAD https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:37:13,374 - INFO - HTTP Request: HEAD https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx "HTTP/1.1 302 Found"
+2026-12-12 20:37:13,382 - INFO - HTTP Request: HEAD https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/tokenizer.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:37:13,385 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/config.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,392 - INFO - HTTP Request: HEAD https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/special_tokens_map.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:37:13,394 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,398 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/tokenizer.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,411 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/special_tokens_map.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,430 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,432 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/tokenizer.json "HTTP/1.1 200 OK"
+2026-12-12 20:37:13,459 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Xenova/ms-marco-MiniLM-L-6-v2/a09144355adeed5f58c8ed011d209bf8ee5a1fec/special_tokens_map.json "HTTP/1.1 200 OK"
+E:\PROGRAMMES\hardcoreai\backend\.venv\Lib\site-packages\huggingface_hub\file_download.py:138: UserWarning: `huggingface_hub` cache-system uses symlinks by default to efficiently store duplicated files but your machine does not support them in E:\PROGRAMMES\hardcoreai\tests\eval\.cache\models\models--Xenova--ms-marco-MiniLM-L-6-v2. Caching files will still work but in a degraded version that might require more space on your disk. This warning can be disabled by setting the `HF_HUB_DISABLE_SYMLINKS_WARNING` environment variable. For more details, see https://huggingface.co/docs/huggingface_hub/how-to-cache#limitations.
+To support symlinks on Windows, you either need to activate Developer Mode or to run Python as an administrator. In order to activate developer mode, see this article: https://docs.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development
+  warnings.warn(message)
+Fetching 5 files:  20%|██        | 1/5 [00:00<00:01,  2.87it/s]2026-12-12 20:37:13,860 - INFO - HTTP Request: GET https://huggingface.co/api/models/Xenova/ms-marco-MiniLM-L-6-v2/xet-read-token/a09144355adeed5f58c8ed011d209bf8ee5a1fec "HTTP/1.1 200 OK"
+Fetching 5 files:  40%|████      | 2/5 [00:38<01:08, 22.72s/it]Fetching 5 files: 100%|██████████| 5/5 [00:38<00:00,  7.74s/it]
+2026-12-12 20:40:51,731 - INFO - HTTP Request: GET https://huggingface.co/api/models/jinaai/jina-reranker-v1-tiny-en "HTTP/1.1 200 OK"
+2026-12-12 20:40:51,964 - INFO - HTTP Request: GET https://huggingface.co/api/models/jinaai/jina-reranker-v1-tiny-en/tree/aca45de6945b5dc6399abcd2a9c55ded5dc9111f?recursive=false&expand=false "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,190 - INFO - HTTP Request: GET https://huggingface.co/api/models/jinaai/jina-reranker-v1-tiny-en/revision/main "HTTP/1.1 200 OK"
+Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]2026-12-12 20:40:52,425 - INFO - HTTP Request: HEAD https://huggingface.co/jinaai/jina-reranker-v1-tiny-en/resolve/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:40:52,437 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/config.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,452 - INFO - HTTP Request: HEAD https://huggingface.co/jinaai/jina-reranker-v1-tiny-en/resolve/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/special_tokens_map.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:40:52,454 - INFO - HTTP Request: HEAD https://huggingface.co/jinaai/jina-reranker-v1-tiny-en/resolve/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/tokenizer.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:40:52,460 - INFO - HTTP Request: HEAD https://huggingface.co/jinaai/jina-reranker-v1-tiny-en/resolve/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-12-12 20:40:52,463 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/config.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,468 - INFO - HTTP Request: HEAD https://huggingface.co/jinaai/jina-reranker-v1-tiny-en/resolve/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/onnx/model.onnx "HTTP/1.1 302 Found"
+2026-12-12 20:40:52,471 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/tokenizer.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,474 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,477 - INFO - HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/special_tokens_map.json "HTTP/1.1 200 OK"
+E:\PROGRAMMES\hardcoreai\backend\.venv\Lib\site-packages\huggingface_hub\file_download.py:138: UserWarning: `huggingface_hub` cache-system uses symlinks by default to efficiently store duplicated files but your machine does not support them in E:\PROGRAMMES\hardcoreai\tests\eval\.cache\models\models--jinaai--jina-reranker-v1-tiny-en. Caching files will still work but in a degraded version that might require more space on your disk. This warning can be disabled by setting the `HF_HUB_DISABLE_SYMLINKS_WARNING` environment variable. For more details, see https://huggingface.co/docs/huggingface_hub/how-to-cache#limitations.
+To support symlinks on Windows, you either need to activate Developer Mode or to run Python as an administrator. In order to activate developer mode, see this article: https://docs.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development
+  warnings.warn(message)
+Fetching 5 files:  20%|██        | 1/5 [00:00<00:01,  3.47it/s]2026-12-12 20:40:52,504 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,507 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/tokenizer.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,513 - INFO - HTTP Request: GET https://huggingface.co/api/resolve-cache/models/jinaai/jina-reranker-v1-tiny-en/aca45de6945b5dc6399abcd2a9c55ded5dc9111f/special_tokens_map.json "HTTP/1.1 200 OK"
+2026-12-12 20:40:52,730 - INFO - HTTP Request: GET https://huggingface.co/api/models/jinaai/jina-reranker-v1-tiny-en/xet-read-token/aca45de6945b5dc6399abcd2a9c55ded5dc9111f "HTTP/1.1 200 OK"
+Fetching 5 files:  40%|████      | 2/5 [00:26<00:46, 15.65s/it]Fetching 5 files: 100%|██████████| 5/5 [00:26<00:00,  5.34s/it]
+{
+  "index": {
+    "chunks": 343,
+    "ingest_seconds": 301.2,
+    "size_mb": 9.65
+  }
+}
+
+== hybrid ==  latency {'p50': 284.9, 'p95': 408.3}  peak memory 1275.2 MB
+overall: {'questions': 36, 'recall@1': 0.667, 'recall@3': 0.889, 'recall@5': 0.944, 'recall@10': 1.0, 'mrr@10': 0.781}
+concept: {'questions': 21, 'recall@1': 0.619, 'recall@3': 0.81, 'recall@5': 0.905, 'recall@10': 1.0, 'mrr@10': 0.727}
+identifier: {'questions': 15, 'recall@1': 0.733, 'recall@3': 1.0, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.856}
+not found in top 10: none
+results: tests\eval\results\s3-hybrid-20261212-204409.json
+
+== hybrid+ms-marco-MiniLM-L-6-v2 ==  latency {'p50': 4846.4, 'p95': 5888.1}  peak memory 2504.4 MB
+overall: {'questions': 36, 'recall@1': 0.556, 'recall@3': 0.806, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.719}
+concept: {'questions': 21, 'recall@1': 0.619, 'recall@3': 0.762, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.748}
+identifier: {'questions': 15, 'recall@1': 0.467, 'recall@3': 0.867, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.678}
+not found in top 10: none
+results: tests\eval\results\s3-hybrid+ms-marco-MiniLM-L-6-v2-20261212-204409.json
+
+== hybrid+jina-reranker-v1-tiny-en ==  latency {'p50': 4566.1, 'p95': 5265.0}  peak memory 3232.7 MB
+overall: {'questions': 36, 'recall@1': 0.639, 'recall@3': 0.917, 'recall@5': 0.972, 'recall@10': 1.0, 'mrr@10': 0.791}
+concept: {'questions': 21, 'recall@1': 0.619, 'recall@3': 0.905, 'recall@5': 0.952, 'recall@10': 1.0, 'mrr@10': 0.781}
+identifier: {'questions': 15, 'recall@1': 0.667, 'recall@3': 0.933, 'recall@5': 1.0, 'recall@10': 1.0, 'mrr@10': 0.806}
+not found in top 10: none
+results: tests\eval\results\s3-hybrid+jina-reranker-v1-tiny-en-20261212-204409.json

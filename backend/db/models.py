@@ -49,7 +49,7 @@ class PinRow(SQLModel, table=True):
     __tablename__ = "pins"
 
     id: int | None = SQLField(default=None, primary_key=True)
-    component_id: int = SQLField(foreign_key="components.id", index=True)
+    component_id: int = SQLField(foreign_key="components.id", index=True, ondelete="CASCADE")
     name: str
     label: str
     side: str = "left"
@@ -87,7 +87,7 @@ class ProjectComponentRow(SQLModel, table=True):
     __tablename__ = "project_components"
 
     id: int | None = SQLField(default=None, primary_key=True)
-    project_id: int = SQLField(foreign_key="projects.id", index=True)
+    project_id: int = SQLField(foreign_key="projects.id", index=True, ondelete="CASCADE")
     component_id: int = SQLField(foreign_key="components.id")
     instance_name: str
     x: float = 480
@@ -101,10 +101,10 @@ class ProjectConnectionRow(SQLModel, table=True):
     __tablename__ = "project_connections"
 
     id: int | None = SQLField(default=None, primary_key=True)
-    project_id: int = SQLField(foreign_key="projects.id", index=True)
-    from_instance_id: int = SQLField(foreign_key="project_components.id")
+    project_id: int = SQLField(foreign_key="projects.id", index=True, ondelete="CASCADE")
+    from_instance_id: int = SQLField(foreign_key="project_components.id", ondelete="CASCADE")
     from_pin_label: str
-    to_instance_id: int = SQLField(foreign_key="project_components.id")
+    to_instance_id: int = SQLField(foreign_key="project_components.id", ondelete="CASCADE")
     to_pin_label: str
     label: str | None = None
     color: str | None = None
@@ -115,7 +115,7 @@ class CodeFileRow(SQLModel, table=True):
     __tablename__ = "code_files"
 
     id: int | None = SQLField(default=None, primary_key=True)
-    project_id: int = SQLField(foreign_key="projects.id", index=True)
+    project_id: int = SQLField(foreign_key="projects.id", index=True, ondelete="CASCADE")
     path: str
     language: str = "c"
     content: str = ""
@@ -133,7 +133,7 @@ class ConversationRow(SQLModel, table=True):
     __tablename__ = "conversations"
 
     id: int | None = SQLField(default=None, primary_key=True)
-    project_id: int = SQLField(foreign_key="projects.id", index=True, unique=True)
+    project_id: int = SQLField(foreign_key="projects.id", index=True, unique=True, ondelete="CASCADE")
     history: list[Any] = SQLField(default_factory=list, sa_column=Column(JSON))
     updated_at: datetime = SQLField(default_factory=now_utc)
 
@@ -143,11 +143,43 @@ class AIUsageRow(SQLModel, table=True):
     __tablename__ = "ai_usage"
     id: int | None = SQLField(default=None, primary_key=True)
     user_id: UUID = SQLField(index=True)
-    project_id: int | None = SQLField(default=None, foreign_key="projects.id", index=True)
+    project_id: int | None = SQLField(default=None, foreign_key="projects.id", index=True, ondelete="SET NULL")
     provider: str = ""
     model: str = ""
     request_type: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    created_at: datetime = SQLField(default_factory=now_utc)
+
+
+class UserProfileRow(SQLModel, table=True):
+    """Onboarding answers and entitlements for one account (``public.user_profiles``)."""
+    __tablename__ = "user_profiles"
+    user_id: UUID = SQLField(primary_key=True)
+    company_name: str | None = None
+    phone_number: str | None = None
+    role: str | None = None
+    about: str | None = None
+    primary_use_case: str | None = None
+    company_size: str | None = None
+    referral_source: str | None = None
+    project_limit_unlocked: bool = False
+    premium_unlocked: bool = False
+    willing_to_pay: bool | None = None
+    project_limit_feedback: str | None = None
+    willingness_prompted_at: datetime | None = None
+    willingness_answered_at: datetime | None = None
+    completed_at: datetime | None = None
+    updated_at: datetime = SQLField(default_factory=now_utc)
+
+
+class ProductEventRow(SQLModel, table=True):
+    """A product-funnel event (``public.product_events``)."""
+    __tablename__ = "product_events"
+    id: int | None = SQLField(default=None, primary_key=True)
+    user_id: UUID = SQLField(index=True)
+    project_id: int | None = SQLField(default=None, foreign_key="projects.id", ondelete="SET NULL")
+    event_type: str
+    event_metadata: dict[str, Any] = SQLField(default_factory=dict, sa_column=Column("metadata", JSON))
     created_at: datetime = SQLField(default_factory=now_utc)

@@ -1,0 +1,25 @@
+HardcoreAI - third-party components shipped in this installation
+================================================================
+
+python\        CPython 3.12 (python-build-standalone build).
+               Python Software Foundation License; see python\LICENSE.txt,
+               which also lists the licenses of the libraries CPython bundles
+               (OpenSSL, SQLite, zlib, Tcl/Tk, libffi, ...).
+
+python\Lib\site-packages\
+               The Python packages HardcoreAI's backend uses. Each package's
+               license is in its *.dist-info folder (LICENSE / LICENSE.txt /
+               METADATA "License" field).
+
+backend\data\models\
+               BAAI bge-small-en-v1.5 (ONNX, quantized, via Qdrant/fastembed),
+               MIT License.
+
+backend\data\svd_cache, backend\data\packs
+               Register maps built from the vendors' public CMSIS-SVD files,
+               and a search index of public vendor documents (each pack's
+               manifest.json and web_sources.json list the source documents).
+
+Toolchains (PlatformIO, compilers, debuggers) are not included: they are
+downloaded from PlatformIO's registry on first use and keep their own licenses
+in %LOCALAPPDATA%\HardcoreAI\platformio.

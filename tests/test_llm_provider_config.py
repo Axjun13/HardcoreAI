@@ -406,7 +406,12 @@ def test_native_tools_need_the_direct_gemini_path(monkeypatch):
     assert core.native_tools_enabled("cloud") is False
     monkeypatch.setattr(core, "USE_LOCAL_GEMINI", True)
     assert core.native_tools_enabled("cloud") is True
-    assert core.native_tools_enabled("ollama") is False
+    # Local servers send tool schemas unless turned off (they fall back to
+    # THINK/CALL text when the server rejects them).
+    monkeypatch.setattr(core, "LOCAL_NATIVE_TOOLS", True)
+    assert core.native_tools_enabled("ollama") is True
+    monkeypatch.setattr(core, "LOCAL_NATIVE_TOOLS", False)
+    assert core.native_tools_enabled("llamacpp") is False
 
 
 def test_every_llm_attribute_used_by_the_backend_is_exported():

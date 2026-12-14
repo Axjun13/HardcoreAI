@@ -1,4 +1,4 @@
-import { authenticatedFetch, supabase } from "./auth";
+import { authenticatedFetch } from "./auth";
 
 const DEFAULT_BACKEND_URL = import.meta.env.DEV
   ? "http://127.0.0.1:62018"
@@ -29,7 +29,9 @@ function selectedProbe(): string | null {
 // flash (real `-t upload`) and debug (live GDB against physical silicon) and
 // device status/detect (enumerates real serial ports) need local hardware.
 const HARDWARE_URL_STORAGE_KEY = "hardcoreai.hardwareAgentUrl";
-const DEFAULT_HARDWARE_URL = "http://127.0.0.1:62018";
+// The desktop backend is also the hardware agent, so default to it (its port
+// may differ from the development default).
+const DEFAULT_HARDWARE_URL = BACKEND_URL;
 
 function readHardwareUrl(): string {
   try {
@@ -88,16 +90,11 @@ export const api = {
 
   // --- Projects API ---
   async getProjects() {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    const { data, error } = await supabase
-      .from("projects")
-      .select("id,name,description,path,board_id,created_at,updated_at")
-      .order("updated_at", { ascending: false });
-    if (error) throw error;
-    return (data ?? []).map((project) => ({
-      ...project,
-      id: String(project.id),
-    }));
+    // Projects live in the backend's local database, not in Supabase.
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects`, { headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
+    const data: any[] = await res.json();
+    return data.map((project) => ({ ...project, id: String(project.id) }));
   },
   async listBoards() {
     const res = await authenticatedFetch(`${BACKEND_URL}/api/boards`, {
@@ -238,44 +235,38 @@ export const api = {
 
   async getConversationHistory(projectId: string) {
     try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const { data, error } = await supabase
-        .from("conversations")
-        .select("history")
-        .eq("project_id", Number(projectId))
-        .maybeSingle();
-      if (error) throw error;
+      const res = await authenticatedFetch(
+        `${BACKEND_URL}/api/projects/${encodeURIComponent(projectId)}/conversation`,
+        { headers: {} },
+      );
+      if (!res.ok) throw new Error(await responseError(res));
+      const data = await res.json();
       return Array.isArray(data?.history) ? data.history : [];
     } catch (e) {
-      console.warn(
-        "Failed to fetch conversation history, falling back to localStorage",
-        e,
-      );
+      console.warn("Failed to fetch conversation history, falling back to localStorage", e);
     }
     const local = localStorage.getItem(`chat_history_${projectId}`);
-    return local ? JSON.parse(local) : [];
+    try {
+      return local ? JSON.parse(local) : [];
+    } catch {
+      return [];
+    }
   },
 
   async saveConversationHistory(projectId: string, history: any[]) {
     try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const { error } = await supabase.from("conversations").upsert(
+      const res = await authenticatedFetch(
+        `${BACKEND_URL}/api/projects/${encodeURIComponent(projectId)}/conversation`,
         {
-          project_id: Number(projectId),
-          history,
-          updated_at: new Date().toISOString(),
-        },
-        {
-          onConflict: "project_id",
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ history }),
         },
       );
-      if (error) throw error;
+      if (!res.ok) throw new Error(await responseError(res));
       return history;
     } catch (e) {
-      console.warn(
-        "Failed to save conversation history, saving to localStorage",
-        e,
-      );
+      console.warn("Failed to save conversation history, saving to localStorage", e);
     }
     localStorage.setItem(`chat_history_${projectId}`, JSON.stringify(history));
     return history;
@@ -283,18 +274,13 @@ export const api = {
 
   async deleteConversationHistory(projectId: string) {
     try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const { error } = await supabase
-        .from("conversations")
-        .delete()
-        .eq("project_id", Number(projectId));
-      if (error) throw error;
-      return true;
-    } catch (e) {
-      console.warn(
-        "Failed to delete conversation history, clearing localStorage",
-        e,
+      const res = await authenticatedFetch(
+        `${BACKEND_URL}/api/projects/${encodeURIComponent(projectId)}/conversation`,
+        { method: "DELETE", headers: {} },
       );
+      if (!res.ok) throw new Error(await responseError(res));
+    } catch (e) {
+      console.warn("Failed to delete conversation history on the server", e);
     }
     localStorage.removeItem(`chat_history_${projectId}`);
     return true;
@@ -404,13 +390,58 @@ export const api = {
     return res.json();
   },
 
-  async deleteRagDocument(filename: string) {
+  async deleteRagDocument(filename: string, scope: "project" | "library" = "project") {
     const res = await authenticatedFetch(
-      `${BACKEND_URL}/api/projects/${activeProjectId}/rag/documents/${encodeURIComponent(filename)}`,
+      `${BACKEND_URL}/api/projects/${activeProjectId}/rag/documents/${encodeURIComponent(filename)}?scope=${scope}`,
       {
         method: "DELETE",
         headers: {},
       },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async setRagIncludeLibrary(includeLibrary: boolean) {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${activeProjectId}/rag/settings`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_library: includeLibrary }),
+      },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async getRagPacks() {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${activeProjectId}/rag/packs`,
+      { method: "GET", headers: {} },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  /** null returns the project to automatic pack choice (its MCU family). */
+  async setRagPacks(packs: string[] | null) {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${activeProjectId}/rag/settings`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ packs }),
+      },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async installRagPack(packId: string) {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${activeProjectId}/rag/packs/${encodeURIComponent(packId)}/install`,
+      { method: "POST", headers: {} },
     );
     if (!res.ok) throw new Error(await res.text());
     return res.json();
@@ -768,6 +799,54 @@ export const api = {
    * Uses fetch + a ReadableStream reader (not EventSource) so we can POST the
    * conversation payload. Returns when the stream closes.
    */
+  async getProjectMemory(projectId: string) {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects/${projectId}/agent/memory`);
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async addProjectMemory(projectId: string, kind: string, text: string) {
+    const res = await authenticatedFetch(`${BACKEND_URL}/api/projects/${projectId}/agent/memory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, text }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async updateProjectMemory(projectId: string, entryId: string, patch: { status?: string; text?: string }) {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${projectId}/agent/memory/${encodeURIComponent(entryId)}`,
+      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async deleteProjectMemory(projectId: string, entryId: string) {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${projectId}/agent/memory/${encodeURIComponent(entryId)}`,
+      { method: "DELETE" },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  /** Record the user's own report of whether a run's firmware works on the board. */
+  async confirmRunOnHardware(runId: string, works: boolean, note = "") {
+    const res = await authenticatedFetch(
+      `${BACKEND_URL}/api/projects/${activeProjectId}/agent/runs/${encodeURIComponent(runId)}/hardware`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ works, note }),
+      },
+    );
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
   async streamAgent(
     query: string,
     onEvent: (event: any) => void,
@@ -1344,6 +1423,12 @@ export const api = {
       },
     );
     if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+
+  async debugPause(projectId: string) {
+    const res = await authenticatedFetch(`${HARDWARE_URL}/api/projects/${projectId}/debug/pause`, { method: "POST", headers: {} });
+    if (!res.ok) throw new Error(await responseError(res));
     return res.json();
   },
 

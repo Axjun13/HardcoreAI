@@ -10,7 +10,12 @@ ARDUINO_FRAMEWORK_ARCHES = {"avr", "xtensa", "arm-samd", "arm-renesas", "arduino
 def uses_arduino_framework(device: "Device | None") -> bool:
     if device is None:
         return False
-    return device.arch in ARDUINO_FRAMEWORK_ARCHES and "arduino" in (device.frameworks or [])
+    frameworks = device.frameworks or []
+    if device.arch == "arm-stm32":
+        # STM32 boards get STM32Cube HAL projects, except the Arduino-only ones
+        # (Portenta, Opta, Nicla, ...) where PlatformIO offers no stm32cube.
+        return "arduino" in frameworks and "stm32cube" not in frameworks
+    return device.arch in ARDUINO_FRAMEWORK_ARCHES and "arduino" in frameworks
 
 
 def uses_espidf_framework(device: "Device | None") -> bool:

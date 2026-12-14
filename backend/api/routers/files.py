@@ -114,8 +114,18 @@ def _resolve_work_dir(project_id: str) -> Path | None:
     return None
 
 
+def _checked_path(file_path: str) -> str:
+    from core.safe_paths import UnsafePathError, clean_relative_path
+
+    try:
+        return clean_relative_path(file_path)
+    except UnsafePathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.put("/api/projects/{project_id}/files/{file_path:path}", response_model=CodeFileRead)
 def upsert_file(project_id: str, file_path: str, payload: CodeFileUpsert, user_id: str = Depends(get_current_user_id)) -> CodeFileRead:
+    file_path = _checked_path(file_path)
     with db_session(user_id) as session:
         project = get_project_or_404(session, project_id, user_id)
         if file_path == "platformio.ini":

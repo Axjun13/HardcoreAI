@@ -1,0 +1,38 @@
+{
+  "provider": "scripted",
+  "results": [
+    {
+      "id": "blink_pc13",
+      "kind": "firmware",
+      "status": "completed",
+      "route": "firmware",
+      "files": [
+        "src/main.c"
+      ],
+      "compiled": "passed",
+      "first_build_ok": true,
+      "build_attempts": 1,
+      "static_errors": 0,
+      "config_errors": 0,
+      "invented_symbols": [],
+      "false_claim_corrected": true,
+      "verified_level": "config_checked",
+      "tokens": 17127,
+      "seconds": 26.5
+    }
+  ],
+  "summary": {
+    "firmware": {
+      "tasks": 1,
+      "errors": 0,
+      "compile_pass_rate": 1.0,
+      "first_build_pass_rate": 1.0,
+      "mean_build_attempts": 1.0,
+      "tasks_with_invented_symbols": 0,
+      "static_errors": 0,
+      "config_errors": 0,
+      "false_claims_corrected": 1,
+      "asked_user": 0
+    }
+  }
+}

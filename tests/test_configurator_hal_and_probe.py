@@ -94,7 +94,11 @@ def test_probe_names_and_upload_overrides(tmp_path):
     assert hardware.normalize_probe("") is None and hardware.normalize_probe("usbasp") is None
 
     (tmp_path / "platformio.ini").write_text("[env:x]\nplatform = ststm32\nboard = nucleo_f446re\n", encoding="utf-8")
-    assert hardware.probe_override_args(tmp_path, "J-Link") == ["-O", "upload_protocol=jlink", "-O", "debug_tool=jlink"]
+    # PlatformIO 6 has no `pio run -O`: the probe goes into a copied config (-c).
+    args = hardware.probe_override_args(tmp_path, "J-Link")
+    assert args[0] == "-c"
+    overrides = Path(args[1]).read_text(encoding="utf-8")
+    assert "upload_protocol = jlink" in overrides and "debug_tool = jlink" in overrides
     assert hardware.probe_override_args(tmp_path, None) == []
     (tmp_path / "platformio.ini").write_text("[env:x]\nplatform = atmelavr\nboard = uno\n", encoding="utf-8")
     assert hardware.probe_override_args(tmp_path, "J-Link") == []

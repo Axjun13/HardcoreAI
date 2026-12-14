@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+
+log = logging.getLogger("hardcoreai.llm")
 
 import core.config  # noqa: F401 - loads public/local configuration
 from core.security import request_access_token, request_user_id
@@ -70,6 +73,10 @@ GEMINI_FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flas
 # A/B: half the requests, ~40% fewer input tokens). Set GEMINI_NATIVE_TOOLS=0
 # to fall back to the text protocol.
 GEMINI_NATIVE_TOOLS = os.environ.get("GEMINI_NATIVE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
+# Native tool calls for llama.cpp / Ollama (OpenAI-style `tools`). Servers that
+# reject them fall back to THINK/CALL text automatically. LOCAL_NATIVE_TOOLS=0
+# always uses text.
+LOCAL_NATIVE_TOOLS = os.environ.get("LOCAL_NATIVE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
 
 PROVIDERS = {
     "llamacpp": {
@@ -213,32 +220,55 @@ def _normalise_openai_usage(data: dict) -> dict[str, int]:
     }
 
 
-async def _openai_style_complete(url: str, model: str, messages: list[dict]) -> CompletionText:
-    payload = {
+# Local servers (llama.cpp, Ollama) that rejected a request with `tools`.
+# They are sent plain THINK/CALL prompts from then on.
+_TEXT_ONLY_SERVERS: set[str] = set()
+
+
+async def _openai_style_complete(
+    url: str, model: str, messages: list[dict], tools: list[dict] | None = None
+) -> CompletionText:
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": TEMPERATURE,
         "max_tokens": MAX_TOKENS,
         "stream": False,
     }
+    if tools and url not in _TEXT_ONLY_SERVERS:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         try:
             response = await client.post(url, json=payload)
+            if response.status_code != 200 and "tools" in payload:
+                # e.g. llama.cpp without --jinja, or a model with no tool
+                # template: fall back to the THINK/CALL text protocol.
+                log.info("local server %s rejected native tools (HTTP %s); using text calls", url, response.status_code)
+                _TEXT_ONLY_SERVERS.add(url)
+                payload.pop("tools")
+                payload.pop("tool_choice")
+                response = await client.post(url, json=payload)
         except httpx.RequestError as exc:
             raise LLMError("The local LLM service is unavailable.") from exc
     if response.status_code != 200:
         raise LLMError(f"The local LLM service returned HTTP {response.status_code}.")
     try:
         data = response.json()
-        content = data["choices"][0]["message"]["content"] or ""
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        message = data["choices"][0]["message"]
+        content = message.get("content") or ""
+        tool_call = _native_tool_call(message) if "tools" in payload else None
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise LLMError("The local LLM service returned an invalid response.") from exc
+    if tool_call:
+        content = _tool_call_text(tool_call)
     response_model = str(data.get("model") or model)
     return CompletionText(
         content,
         usage=_normalise_openai_usage(data),
         model=response_model,
         context_window=context_window_for_model(response_model),
+        tool_call=tool_call,
     )
 
 
@@ -670,7 +700,12 @@ def _overloaded(error: LLMError) -> bool:
 
 
 def native_tools_enabled(provider: str) -> bool:
-    """Native function calling is only wired for the direct Gemini path."""
+    """Whether to send tool schemas: direct Gemini, and local llama.cpp/Ollama.
+
+    Local servers that reject them fall back to THINK/CALL text by themselves.
+    """
+    if provider in {"llamacpp", "ollama"}:
+        return LOCAL_NATIVE_TOOLS
     return GEMINI_NATIVE_TOOLS and provider in CLOUD_PROVIDER_ALIASES and USE_LOCAL_GEMINI
 
 
@@ -842,12 +877,14 @@ async def complete(
             f"{LLAMACPP_URL}/v1/chat/completions",
             LLAMACPP_MODEL,
             messages,
+            tools=tools if native_tools_enabled(provider) else None,
         )
     elif provider == "ollama":
         result = await _openai_style_complete(
             f"{OLLAMA_URL}/v1/chat/completions",
             OLLAMA_MODEL,
             messages,
+            tools=tools if native_tools_enabled(provider) else None,
         )
     else:
         raise LLMError(f"Unknown provider '{provider}'.")

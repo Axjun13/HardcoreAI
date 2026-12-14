@@ -1,0 +1,427 @@
+{
+ "about": "Official vendor documents for each family's knowledge pack. `python -m rag.packs fetch <id>` (or `all`) downloads them to data/pack_sources/<id>/, checks each is a PDF, and builds the pack. Pack ids match boards.families profiles (pack field); families lists the board family names the pack serves. Documents marked manual come from vendors that refuse automated downloads: save them in that folder yourself (the builder then uses them).",
+ "packs": [
+  {
+   "id": "stm32f0",
+   "title": "STM32F0 datasheets",
+   "families": [
+    "STM32F0"
+   ],
+   "documents": [
+    {
+     "filename": "stm32f030f4.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f030f4.pdf"
+    },
+    {
+     "filename": "stm32f072rb.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f072rb.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32f1",
+   "title": "STM32F1 datasheet (STM32F103x8/xB, DS5319)",
+   "families": [
+    "STM32F1"
+   ],
+   "documents": [
+    {
+     "filename": "stm32f103c8.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32f3",
+   "title": "STM32F3 datasheet (STM32F303xB/xC)",
+   "families": [
+    "STM32F3"
+   ],
+   "documents": [
+    {
+     "filename": "stm32f303cc.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f303cc.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32f4",
+   "title": "STM32F4 datasheets (F401, F411, F407, F446)",
+   "families": [
+    "STM32F4"
+   ],
+   "documents": [
+    {
+     "filename": "stm32f401cc.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f401cc.pdf"
+    },
+    {
+     "filename": "stm32f411ce.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f411ce.pdf"
+    },
+    {
+     "filename": "stm32f407vg.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f407vg.pdf"
+    },
+    {
+     "filename": "stm32f446re.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f446re.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32f7",
+   "title": "STM32F7 datasheet (STM32F767xx)",
+   "families": [
+    "STM32F7"
+   ],
+   "documents": [
+    {
+     "filename": "stm32f767zi.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32f767zi.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32g0",
+   "title": "STM32G0 datasheet (STM32G071xx)",
+   "families": [
+    "STM32G0"
+   ],
+   "documents": [
+    {
+     "filename": "stm32g071rb.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32g071rb.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32g4",
+   "title": "STM32G4 datasheet (STM32G431xx)",
+   "families": [
+    "STM32G4"
+   ],
+   "documents": [
+    {
+     "filename": "stm32g431rb.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32g431rb.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32h7",
+   "title": "STM32H7 datasheet (STM32H743xI)",
+   "families": [
+    "STM32H7"
+   ],
+   "documents": [
+    {
+     "filename": "stm32h743vi.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32h743vi.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32l0",
+   "title": "STM32L0 datasheet (STM32L073xx)",
+   "families": [
+    "STM32L0"
+   ],
+   "documents": [
+    {
+     "filename": "stm32l073rz.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32l073rz.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32l1",
+   "title": "STM32L1 datasheet (STM32L152xE)",
+   "families": [
+    "STM32L1"
+   ],
+   "documents": [
+    {
+     "filename": "stm32l152re.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32l152re.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32l4",
+   "title": "STM32L4 datasheet (STM32L476xx)",
+   "families": [
+    "STM32L4"
+   ],
+   "documents": [
+    {
+     "filename": "stm32l476rg.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32l476rg.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32u5",
+   "title": "STM32U5 datasheet (STM32U575xx)",
+   "families": [
+    "STM32U5"
+   ],
+   "documents": [
+    {
+     "filename": "stm32u575zi.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32u575zi.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32wb",
+   "title": "STM32WB datasheet (STM32WB55xx)",
+   "families": [
+    "STM32WB"
+   ],
+   "documents": [
+    {
+     "filename": "stm32wb55rg.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32wb55rg.pdf"
+    }
+   ]
+  },
+  {
+   "id": "stm32wl",
+   "title": "STM32WL datasheet (STM32WL55xx)",
+   "families": [
+    "STM32WL"
+   ],
+   "documents": [
+    {
+     "filename": "stm32wl55jc.pdf",
+     "url": "https://www.st.com/resource/en/datasheet/stm32wl55jc.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp32",
+   "title": "ESP32 datasheet",
+   "families": [
+    "ESP32"
+   ],
+   "documents": [
+    {
+     "filename": "esp32_datasheet_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp32-s2",
+   "title": "ESP32-S2 datasheet",
+   "families": [
+    "ESP32-S2"
+   ],
+   "documents": [
+    {
+     "filename": "esp32-s2_datasheet_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp32-s2_datasheet_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp32-s3",
+   "title": "ESP32-S3 datasheet",
+   "families": [
+    "ESP32-S3"
+   ],
+   "documents": [
+    {
+     "filename": "esp32-s3_datasheet_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp32-c3",
+   "title": "ESP32-C3 datasheet",
+   "families": [
+    "ESP32-C3"
+   ],
+   "documents": [
+    {
+     "filename": "esp32-c3_datasheet_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp32-c6",
+   "title": "ESP32-C6 datasheet",
+   "families": [
+    "ESP32-C6"
+   ],
+   "documents": [
+    {
+     "filename": "esp32-c6_datasheet_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp32-c6_datasheet_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp32-h2",
+   "title": "ESP32-H2 datasheet",
+   "families": [
+    "ESP32-H2"
+   ],
+   "documents": [
+    {
+     "filename": "esp32-h2_datasheet_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp32-h2_datasheet_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "esp8266",
+   "title": "ESP8266EX datasheet",
+   "families": [
+    "ESP8266"
+   ],
+   "documents": [
+    {
+     "filename": "esp8266-technical_reference_en.pdf",
+     "url": "https://www.espressif.com/sites/default/files/documentation/esp8266-technical_reference_en.pdf"
+    }
+   ]
+  },
+  {
+   "id": "avr-mega",
+   "title": "ATmega datasheets (ATmega328P, ATmega2560, ATmega32U4)",
+   "families": [
+    "AVR-Mega"
+   ],
+   "documents": [
+    {
+     "filename": "atmega328p.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-7810-Automotive-Microcontrollers-ATmega328P_Datasheet.pdf",
+     "manual": true
+    },
+    {
+     "filename": "atmega2560.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/devicedoc/atmel-2549-8-bit-avr-microcontroller-atmega640-1280-1281-2560-2561_datasheet.pdf",
+     "manual": true
+    },
+    {
+     "filename": "atmega32u4.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/devicedoc/atmel-7766-8-bit-avr-atmega16u4-32u4_datasheet.pdf",
+     "manual": true
+    }
+   ]
+  },
+  {
+   "id": "avr-tiny",
+   "title": "ATtiny datasheets (ATtiny25/45/85)",
+   "families": [
+    "AVR-Tiny"
+   ],
+   "documents": [
+    {
+     "filename": "attiny85.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/devicedoc/atmel-2586-avr-8-bit-microcontroller-attiny25-attiny45-attiny85_datasheet.pdf",
+     "manual": true
+    }
+   ]
+  },
+  {
+   "id": "megaavr",
+   "title": "megaAVR 0-series datasheet (ATmega4808/4809)",
+   "families": [
+    "megaAVR-0"
+   ],
+   "documents": [
+    {
+     "filename": "atmega4809.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega4808-4809-Data-Sheet-DS40002173A.pdf",
+     "manual": true
+    }
+   ]
+  },
+  {
+   "id": "samd21",
+   "title": "SAM D21 family datasheet",
+   "families": [
+    "SAMD21"
+   ],
+   "documents": [
+    {
+     "filename": "samd21.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/SAM_D21_DA1_Family_DataSheet_DS40001882F.pdf",
+     "manual": true
+    }
+   ]
+  },
+  {
+   "id": "samd51",
+   "title": "SAM D5x/E5x family datasheet",
+   "families": [
+    "SAMD51"
+   ],
+   "documents": [
+    {
+     "filename": "samd51.pdf",
+     "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/SAM_D5x_E5x_Family_Data_Sheet_DS60001507G.pdf",
+     "manual": true
+    }
+   ]
+  },
+  {
+   "id": "rp2040",
+   "title": "RP2040 datasheet",
+   "families": [
+    "RP2040"
+   ],
+   "documents": [
+    {
+     "filename": "rp2040-datasheet.pdf",
+     "url": "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf"
+    }
+   ]
+  },
+  {
+   "id": "nrf52",
+   "title": "nRF52840 product specification",
+   "families": [
+    "NRF52"
+   ],
+   "documents": [
+    {
+     "filename": "nrf52840_ps.pdf",
+     "url": "https://docs-be.nordicsemi.com/bundle/ps_nrf52840/attach/nRF52840_PS_v1.11.pdf",
+     "manual": true
+    }
+   ]
+  },
+  {
+   "id": "msp430",
+   "title": "MSP430G2x53 datasheet",
+   "families": [
+    "MSP430"
+   ],
+   "documents": [
+    {
+     "filename": "msp430g2553.pdf",
+     "url": "https://www.ti.com/lit/ds/symlink/msp430g2553.pdf"
+    }
+   ]
+  },
+  {
+   "id": "tiva",
+   "title": "TM4C123GH6PM datasheet",
+   "families": [
+    "TIVA"
+   ],
+   "documents": [
+    {
+     "filename": "tm4c123gh6pm.pdf",
+     "url": "https://www.ti.com/lit/ds/symlink/tm4c123gh6pm.pdf"
+    }
+   ]
+  }
+ ]
+}

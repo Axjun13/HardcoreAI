@@ -667,6 +667,17 @@ body.light-theme {
 .hc-choice.on { border-color: var(--hc-green); color: var(--hc-green); background: var(--hc-green-soft); }
 .hc-submitted { font-size: 12px; color: var(--hc-muted); }
 .hc-submitted b { color: var(--hc-text); font-weight: 500; }
+.hc-verify { border: 1px solid var(--hc-border); border-radius: var(--hc-r-md); background: var(--hc-surface); padding: 10px 14px; max-width: 680px; margin-top: 8px; }
+.hc-verify-summary { margin: 4px 0 8px; font-size: 12.5px; color: var(--hc-text-2); }
+.hc-verify ul { list-style: none; margin: 0 0 6px; padding: 0; font-size: 12px; }
+.hc-verify li { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+.hc-verify li .name { flex: 1; }
+.hc-verify li .state { opacity: 0.7; font-size: 11px; }
+.hc-verify li.passed .mark { color: var(--hc-ok, #3fb950); }
+.hc-verify li.warnings .mark { color: var(--hc-warn, #d29922); }
+.hc-verify li.failed .mark { color: var(--hc-danger, #f85149); }
+.hc-verify li.not_run, .hc-verify li.skipped { opacity: 0.6; }
+.hc-verify li.issues { display: block; padding-left: 20px; font-size: 11.5px; opacity: 0.85; }
 .hc-plan { border: 1px solid var(--hc-border); border-radius: var(--hc-r-md); background: var(--hc-surface); padding: 12px 14px; }
 .hc-plan ol { margin: 8px 0 12px; padding-left: 20px; color: var(--hc-text-2); font-size: 12.5px; line-height: 1.6; }
 
@@ -896,7 +907,14 @@ body.light-theme {
   border-top: 1px solid var(--hc-border);
   font: 11px var(--hc-mono);
   color: var(--hc-dim);
+  min-width: 0;
+  overflow: hidden;
 }
+/* One line always: items shorten with an ellipsis instead of wrapping. */
+.hc-statusbar > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
+.hc-statusbar > button { flex-shrink: 0; }
+.hc-statusbar > span:first-child { flex-shrink: 6; }  /* the language label gives way first */
+@media (max-width: 1100px) { .hc-statusbar { gap: 10px; } }
 .hc-statusbar button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; padding: 0; }
 .hc-statusbar button:hover { color: var(--hc-text); }
 .hc-statusbar .sp { flex: 1; }
@@ -905,8 +923,10 @@ body.light-theme {
 .hc-md { padding: 20px 28px; overflow: auto; flex: 1; }
 .hc-editor-empty { flex: 1; display: grid; place-items: center; color: var(--hc-dim); font-size: 13px; text-align: center; padding: 24px; }
 
-.hc-bottom { border-top: 1px solid var(--hc-border); display: grid; grid-template-rows: 38px minmax(0, 1fr) auto; min-height: 0; }
-.hc-bottom-tabs { display: flex; align-items: center; gap: 18px; padding: 0 14px; border-bottom: 1px solid var(--hc-border); }
+.hc-bottom { border-top: 1px solid var(--hc-border); display: grid; grid-template-rows: 38px minmax(0, 1fr) auto; min-height: 0; min-width: 0; }
+.hc-bottom-tabs { display: flex; align-items: center; gap: 18px; padding: 0 14px; border-bottom: 1px solid var(--hc-border); min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.hc-bottom-tabs::-webkit-scrollbar { display: none; }
+.hc-bottom-tabs > * { flex-shrink: 0; }
 .hc-bottom-tab { height: 100%; border: 0; background: none; color: var(--hc-muted); font-size: 12.5px; cursor: pointer; padding: 0; position: relative; }
 .hc-bottom-tab.active { color: var(--hc-text); font-weight: 500; }
 .hc-bottom-tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--hc-green); }
@@ -921,7 +941,7 @@ body.light-theme {
 .hc-log .warn { color: var(--hc-amber); }
 .hc-log .err { color: var(--hc-red); }
 .hc-log-empty { color: var(--hc-dim); font-family: var(--hc-font); font-size: 12px; }
-.hc-bottom-input { display: flex; gap: 8px; padding: 8px 14px 12px; }
+.hc-bottom-input { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 14px 12px; min-width: 0; }
 .hc-bottom-input .hc-input { font-family: var(--hc-mono); font-size: 12px; }
 .hc-problem { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; width: 100%; }
 .hc-problem:hover { color: var(--hc-text); }
@@ -1000,7 +1020,10 @@ body.light-theme {
   .hc-scroll { padding: 20px 16px; }
   .hc-composer-wrap { padding: 0 16px 16px; }
   .hc-editor, .hc-editor.no-copilot { grid-template-columns: minmax(0, 1fr); }
-  .hc-explorer, .hc-copilot { display: none; }
+  .hc-explorer { display: none; }
+  /* Copilot slides over the editor instead of taking a column. */
+  .hc-copilot { position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 92%); z-index: 30;
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35); }
   .hc-config { grid-template-columns: minmax(0, 1fr); }
   .hc-topbar { padding: 0 12px; gap: 8px; }
   .hc-project-btn { max-width: 120px; }
@@ -1102,3 +1125,17 @@ body.light-theme {
 .hc-design-issue.info p { color: var(--hc-muted); }
 .hc-board-alts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin-top: -4px; }
 .hc-board-alts .hc-btn small { margin-left: 6px; color: var(--hc-dim); font-size: 10.5px; }
+
+/* Reopens a closed Copilot: top-right of the editor, clear of the serial row. */
+.hc-copilot-open { position: absolute; top: 5px; right: 10px; z-index: 10; }
+
+/* Narrow bottom panel: the tab strip wraps, so the serial controls move to a
+   second row instead of overflowing or covering each other. */
+.hc-center { container-type: inline-size; }  /* measured by the rules below */
+@container (max-width: 620px) {
+  .hc-bottom { grid-template-rows: auto minmax(0, 1fr) auto; }
+  .hc-bottom-tabs { flex-wrap: wrap; overflow: visible; gap: 6px 14px; padding: 4px 10px; }
+  .hc-bottom-tab { height: 30px; }
+  .hc-bottom-tabs .sp { display: none; }
+  .hc-serial-bar select { max-width: 130px; }
+}

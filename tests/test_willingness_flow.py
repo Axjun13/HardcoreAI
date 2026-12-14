@@ -8,19 +8,10 @@ from api.routers import profile
 from core.security import get_current_user_id
 
 
-class _Session:
-    def __init__(self, sql: list[str]):
-        self.sql = sql
-    def __enter__(self): return self
-    def __exit__(self, *_a): return False
-    def execute(self, statement, *_a, **_k): self.sql.append(str(statement))
-    def commit(self): return None
-
-
 def _client(monkeypatch):
-    sql: list[str] = []
+    sql: list[dict] = []  # one entry per profile write: the fields written
     events: list[tuple[str, dict]] = []
-    monkeypatch.setattr(profile, "db_session", lambda *a, **k: _Session(sql))
+    monkeypatch.setattr(profile, "upsert_profile", lambda _u, keep_existing=(), **fields: sql.append(fields))
     monkeypatch.setattr(profile, "record_event", lambda _u, kind, *_a, metadata=None, **_k: events.append((kind, metadata or {})))
     app = FastAPI()
     app.include_router(profile.router)

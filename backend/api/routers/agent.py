@@ -15,11 +15,17 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlmodel import Session, select
 
 import llm
 from agent import AgentTrace, run_agent_phase
+import logging
+
 from core.config import now_utc
+from core.safe_paths import UnsafePathError, clean_relative_path
+
+logger = logging.getLogger(__name__)
 from core.security import (
     get_current_user_id,
     request_access_token,
@@ -111,6 +117,11 @@ def _persist_files(
         for path, meta in new_files.items():
             if files_dict.get(path) == meta:
                 continue  # unchanged — skip the write
+            try:
+                clean_relative_path(path)
+            except UnsafePathError:
+                logger.warning("agent proposed a file outside the project, skipped: %r", path)
+                continue
             code_file = session.exec(
                 select(CodeFileRow).where(
                     CodeFileRow.project_id == project.id, CodeFileRow.path == path
@@ -300,6 +311,7 @@ async def agent_stream(project_id: str, payload: AgentRequest, user_id: str = De
                 "context_manifest": getattr(agent_trace, "context_manifest", {}),
                 "agent_run_id": agent_run_id,
                 "proposals": proposals,
+                "verification": getattr(agent_trace, "verification", {}) or None,
             })
         except llm.LLMError as exc:
             await queue.put({"type": "error", "fatal": True, "message": f"LLM error: {exc}"})
@@ -331,6 +343,121 @@ async def agent_stream(project_id: str, payload: AgentRequest, user_id: str = De
             "X-Accel-Buffering": "no",  # disable proxy buffering so events flush live
         },
     )
+
+
+class HardwareConfirmation(BaseModel):
+    works: bool
+    note: str = ""
+
+
+@router.get("/api/projects/{project_id}/agent/runs/{run_id}/verification")
+def get_run_verification(project_id: str, run_id: str, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
+    """The verification report of one agent run."""
+    from agent.verification import load_report
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    try:
+        report = load_report(project_id, run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if report is None:
+        raise HTTPException(status_code=404, detail="No verification report for this run.")
+    return report
+
+
+@router.post("/api/projects/{project_id}/agent/runs/{run_id}/hardware")
+def confirm_run_on_hardware(
+    project_id: str,
+    run_id: str,
+    payload: HardwareConfirmation,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Record the user's own report of whether the firmware works on the board.
+
+    This is the only way the "confirmed on hardware" level is ever set.
+    """
+    from agent.verification import confirm_hardware
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    try:
+        report = confirm_hardware(project_id, run_id, payload.works, payload.note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if report is None:
+        raise HTTPException(status_code=404, detail="No verification report for this run.")
+    from agent import memory
+
+    files = ", ".join(report.get("files", [])[:6]) or "the generated code"
+    outcome = "works on the board" if payload.works else "does NOT work on the board"
+    memory.add(
+        project_id,
+        "fact" if payload.works else "issue",
+        f"User reported that run {run_id} ({files}) {outcome}" + (f": {payload.note}" if payload.note else "."),
+        source="user",
+        run_id=run_id,
+    )
+    return report
+
+
+class MemoryEntryIn(BaseModel):
+    kind: str
+    text: str
+
+
+class MemoryEntryPatch(BaseModel):
+    status: str | None = None
+    text: str | None = None
+
+
+@router.get("/api/projects/{project_id}/agent/memory")
+def list_project_memory(project_id: str, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
+    from agent import memory
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    return {"entries": memory.search(project_id, include_resolved=True), "kinds": list(memory.KINDS)}
+
+
+@router.post("/api/projects/{project_id}/agent/memory")
+def add_project_memory(project_id: str, payload: MemoryEntryIn, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
+    from agent import memory
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    try:
+        return memory.add(project_id, payload.kind, payload.text, source="user")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/api/projects/{project_id}/agent/memory/{entry_id}")
+def update_project_memory(
+    project_id: str, entry_id: str, payload: MemoryEntryPatch, user_id: str = Depends(get_current_user_id)
+) -> dict[str, Any]:
+    from agent import memory
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    try:
+        entry = memory.update(project_id, entry_id, status=payload.status, text=payload.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if entry is None:
+        raise HTTPException(status_code=404, detail="No such memory entry.")
+    return entry
+
+
+@router.delete("/api/projects/{project_id}/agent/memory/{entry_id}")
+def delete_project_memory(project_id: str, entry_id: str, user_id: str = Depends(get_current_user_id)) -> dict[str, Any]:
+    from agent import memory
+
+    with db_session(user_id) as session:
+        get_project_or_404(session, project_id, user_id)
+    if not memory.delete(project_id, entry_id):
+        raise HTTPException(status_code=404, detail="No such memory entry.")
+    return {"deleted": entry_id}
 
 
 @router.post("/api/projects/{project_id}/generate", response_model=FirmwareResult)
